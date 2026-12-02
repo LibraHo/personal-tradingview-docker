@@ -5,7 +5,7 @@ import json
 import time
 import uuid
 import os
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from urllib.parse import urlsplit
 from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
@@ -13,6 +13,11 @@ from .scan_engine import validate_plan, evaluate
 from .scan_calendar import TradingCalendar, annotate, expected_day, latest_intraday_close, close_time
 from .radar import SYMBOL, BOARD, save_labels, select_feed
 from .scan_audit import execution_plan, scope_snapshot, scope_summary, job_summary
+
+
+def needs_raw_prices(plan):
+    return any(rule[side]['name'] in ('CHIEF_RESONANCE', 'CHIEF_RESONANCE_PANE')
+               for rule in plan['rules'] for side in ('left', 'right'))
 
 
 def dump(value): return json.dumps(value, ensure_ascii=False, allow_nan=False)
@@ -305,7 +310,7 @@ class ScanService:
             return ''
         return feed.identity if hasattr(feed, 'identity') else f'{feed.provider.source_id}/{feed.adjustment}'
 
-    def market_sources(self, market=None):
+    def market_sources(self, market=None, raw_prices=False):
         feed = getattr(self.main, 'market_data', None)
         if not feed:
             return {}
@@ -315,8 +320,11 @@ class ScanService:
             sources[scope] = {'history': history.provider.source_id, 'adjustment': history.adjustment,
                               'live': select_feed(feed, scope, 'live').provider.source_id,
                               'calendar': select_feed(feed, scope, 'trading_days').provider.source_id}
+            if raw_prices:
+                sources[scope]['adjustment'] = 'none'
             if hasattr(feed, 'metadata'):
-                meta = feed.metadata(scope)
+                with history.using_adjustment('none') if raw_prices and 'none' in history.provider.adjustments else nullcontext():
+                    meta = feed.metadata(scope)
                 sources[scope].update({key:meta[key] for key in ('live_supported','live_reason') if key in meta})
         return sources
 
@@ -324,7 +332,8 @@ class ScanService:
     def timing_version(plan):
         periods = set(plan['periods'])
         periods.update(rule['period'] for rule in plan['rules'] if rule.get('period'))
-        return 2 if any(period.endswith('m') for period in periods) else 1
+        version = 2 if any(period.endswith('m') for period in periods) else 1
+        return version + 2 if needs_raw_prices(plan) else version
 
     def fingerprint(self, plan, *, legacy_timing=False):
         scope = json.loads(dump(plan.get('scope', {'kind': 'all'})))
@@ -506,7 +515,7 @@ class ScanService:
                        'execution_plan': execution_plan(p), 'audit_version': 1,
                        'scope_snapshot': snapshot, 'scope_summary': scope_summary(snapshot),
                        'fingerprint': fingerprint, 'timing_version': self.timing_version(p), 'market_feed': self.feed_identity(),
-                       'market_sources': self.market_sources(p.get('scope', {}).get('market')), 'status': 'queued', 'phase': 'queued',
+                       'market_sources': self.market_sources(p.get('scope', {}).get('market'), needs_raw_prices(p)), 'status': 'queued', 'phase': 'queued',
                        'source': 'monitor' if monitor else source, 'created': now, 'queued_at': now,
                        'monitor_snapshot': json.loads(dump(monitor)) if monitor else None,
                        'started': None, 'finished': None, 'total': 0, 'done': 0, 'results': [],
@@ -698,6 +707,7 @@ class ScanService:
                          phase_started_at=time.time(), finished=None)
                 self.put('jobs', j)
                 p = j.get('execution_plan') or j['plan']
+                raw_prices = needs_raw_prices(p)
                 targets = j.get('targets') or (monitor or {}).get('targets') or targets
                 if targets is None:
                     targets = await self.resolve(p.get('scope', {'kind': 'all'}), cached_names_only=True, **({'snapshot':j['scope_snapshot']} if j.get('scope_snapshot', {}).get('basis')=='submission_watchlists' else {}))
@@ -731,7 +741,8 @@ class ScanService:
                     for period in needed:
                         try:
                             with self.scan_phase(j, 'loading', symbol, period):
-                                data[period] = await self.load(symbol, period, live=p.get('live', True))
+                                with self.main.chart_prices(symbol, 'none') if raw_prices else nullcontext():
+                                    data[period] = await self.load(symbol, period, live=p.get('live', True))
                         except Exception as error:
                             errors[period] = str(getattr(error, 'detail', error))
                         if self.halt_requested(j):
@@ -830,8 +841,8 @@ class ScanService:
                 state={'market_feed':self.feed_identity(),'time':v['time'],'matched':v['match'],'confirmed':v['confirmed'],'plan_id':p['id'],'plan_version':p['version']}
             db.execute('INSERT OR REPLACE INTO scan_checkpoints VALUES(?,?,?,?)',(m['id'],row['symbol'],row['period'],dump(state)))
 
-    async def create_monitor(self, body):
-        p=self.get('plans',body['plan_id'])
+    @staticmethod
+    def monitor_record(p, body):
         interval=body.get('interval_seconds',120)
         schedule=validate_schedule(body.get('schedule'))
         if type(interval) is not int or not 30<=interval<=86400: raise ValueError('扫描间隔须为 30–86400 秒')
@@ -840,7 +851,35 @@ class ScanService:
             'interval_seconds':interval,'follow_watchlists':body.get('follow_watchlists',True),'backfill':body.get('backfill',False),
             'schedule':schedule,'trading_only':body.get('trading_only',True),'enabled':body.get('enabled',True),'activated_at':time.time(),'next_run':0}
         # Frozen scopes are captured by the first background task, so configuration stays fast.
-        return self.put('monitors',m)
+        return m
+
+    async def create_monitor(self, body):
+        return self.put('monitors', self.monitor_record(self.get('plans', body['plan_id']), body))
+
+    def create_stock_watch(self, body):
+        symbol = body['symbol']
+        if not SYMBOL.fullmatch(symbol):
+            raise ValueError('标的代码无效')
+        market = 'US' if symbol.startswith('US.') else 'CN'
+        scope = {'kind':'symbols', 'symbols':[symbol], 'market':market, 'selection':'watch'}
+        plan = validate_plan({**body['plan'], 'scope':scope})
+        digest = hashlib.sha256(dump([plan, body['event_mode'], body['interval_seconds']]).encode()).hexdigest()
+        ident = uuid.uuid5(uuid.NAMESPACE_URL, 'nas-market/stock-watch/'+body['request_id']).hex
+        with self.db() as db:
+            db.execute('BEGIN IMMEDIATE')
+            row = db.execute('SELECT payload FROM scan_monitors WHERE id=?', (ident,)).fetchone()
+            if row:
+                monitor = json.loads(row[0])
+                if monitor.get('request_digest') != digest:
+                    raise JobConflict('此请求已用于另一组盯盘条件')
+                return monitor
+            now = time.time()
+            plan.update(id=uid(), version=1, updated=now)
+            monitor = self.monitor_record(plan, {**body, 'follow_watchlists':False, 'name':symbol+' · '+plan['name']})
+            monitor.update(id=ident, request_digest=digest, updated=now)
+            db.execute('INSERT INTO scan_plans VALUES(?,?,?,?)', (plan['id'],1,dump(plan),now))
+            db.execute('INSERT INTO scan_monitors VALUES(?,?,?)', (ident,dump(monitor),now))
+        return monitor
 
     def update_monitor(self, ident, body, changed):
         monitor = self.get('monitors', ident)

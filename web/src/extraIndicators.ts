@@ -1,6 +1,6 @@
 import type {Bar} from './indicators';
 type Values=(number|null)[];
-export const extraDefaults:Record<string,Record<string,number>>={WMA:{period:20},VWMA:{period:20},DC:{period:20},STOCH:{period:14,smoothK:3,smoothD:3},CCI:{period:20},WR:{period:14},ROC:{period:9},MOM:{period:10},OBV:{},CMF:{period:20}};
+export const extraDefaults:Record<string,Record<string,number>>={VORTEX:{period:14},WMA:{period:20},VWMA:{period:20},DC:{period:20},STOCH:{period:14,smoothK:3,smoothD:3},CCI:{period:20},WR:{period:14},ROC:{period:9},MOM:{period:10},OBV:{},CMF:{period:20}};
 export function period(p:Record<string,unknown>,key:string,fallback:number){const n=Object.hasOwn(p,key)?p[key]:fallback;if(typeof n!=='number'||!Number.isInteger(n)||n<1||n>2000)throw Error(`${key} 须为 1–2000 的整数`);return n}
 export function sum(v:Values,n:number):Values{let total=0,valid=0;return v.map((x,i)=>{if(x!==null){total+=x;valid++}if(i>=n&&v[i-n]!==null){total-=v[i-n]!;valid--}return i>=n-1&&valid===n?total:null})}
 export function average(v:Values,n:number):Values{return sum(v,n).map(x=>x===null?null:x/n)}
@@ -9,6 +9,14 @@ export function extreme(v:number[],n:number,high:boolean):Values{const q:number[
 export function computeExtra(b:Bar[],name:string,p:Record<string,unknown>):Record<string,Values>|null{
  if(!Object.hasOwn(extraDefaults,name))return null;
  const c=b.map(x=>x.close),v=b.map(x=>x.volume ?? NaN),n=period(p,'period',extraDefaults[name].period??14);
+ if(name==='VORTEX'){
+  // N movements need N+1 bars. Never seed the first movement with zero.
+  const tr=sum(b.map((x,i)=>i?Math.max(x.high-x.low,Math.abs(x.high-c[i-1]),Math.abs(x.low-c[i-1])):null),n);
+  const plus=sum(b.map((x,i)=>i?Math.abs(x.high-b[i-1].low):null),n);
+  const minus=sum(b.map((x,i)=>i?Math.abs(x.low-b[i-1].high):null),n);
+  const ratio=(values:Values)=>values.map((x,i)=>x===null||tr[i]===null||tr[i]!<=0?null:x/tr[i]!);
+  return {'VI+':ratio(plus),'VI-':ratio(minus)};
+ }
  if(name==='OBV'){let total=0;return {main:c.map((x,i)=>{if(i)total+=Math.sign(x-c[i-1])*v[i];return total})}}
  if(name==='WMA'){let total=0,weighted=0;return {main:c.map((x,i)=>{weighted+=(i<n?i+1:n)*x;if(i>=n)weighted-=total;total+=x-(i>=n?c[i-n]:0);return i>=n-1?weighted/(n*(n+1)/2):null})}}
  if(name==='VWMA'){const sv=sum(v,n),pv=sum(c.map((x,i)=>x*v[i]),n);return {main:pv.map((x,i)=>x===null||!sv[i]?null:x/sv[i]!)}}

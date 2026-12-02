@@ -4,6 +4,7 @@ import json
 from statistics import median
 
 from fastapi import HTTPException
+from .chart_patterns import chart_patterns
 
 
 FOCUS = {'levels': '最新价附近、经价格反应验证的支撑位与压力位', 'range': '震荡区间和成交密集带', 'strokes': '按交替分型连接的参考笔',
@@ -184,6 +185,15 @@ def fibonacci_for_frame(frame):
     return retracement(bars, pivots(bars))
 
 
+def pattern_proposals(bars):
+    result = []
+    for shape in chart_patterns(bars, pivots(bars)):
+        lines = [geometry('trend', *({'time':bars[i][0], 'price':p} for i,p in edge)) for edge in shape['paths']]
+        result.append({'id':shape['label'], 'label':shape['label'], 'status':shape['status'],
+                       'evidence':shape['status']+' · '+shape['evidence'], 'lines':lines})
+    return result
+
+
 def drawing_proposals(context, focus, ask, extensions='auto'):
     frame = context['frames'][0]
     bars = confirmed_bars(frame)
@@ -192,6 +202,8 @@ def drawing_proposals(context, focus, ask, extensions='auto'):
         reference = next((r[4] for r in reversed(frame['bars']) if r[4] > 0), 0)
         context = {**context, 'reference_price':reference}
         candidates = level_candidates(bars, reference)
+    elif focus == 'patterns':
+        candidates = pattern_proposals(bars)
     elif focus == 'strokes':
         candidates = stroke_candidates(bars, turns)
     elif focus == 'fibonacci':
@@ -210,7 +222,7 @@ def drawing_proposals(context, focus, ask, extensions='auto'):
     else:
         candidates = range_candidates(bars)
     selected = []
-    if focus == 'fibonacci':
+    if focus in ('fibonacci','patterns'):
         # An explicit retracement request has precisely one mathematically defined grid.
         selected = candidates
     elif candidates:
@@ -226,5 +238,5 @@ def drawing_proposals(context, focus, ask, extensions='auto'):
         except (ValueError, TypeError, IndexError, KeyError):
             raise HTTPException(502, 'AI 未返回有效的候选编号，请重新生成')
         selected = [c for c in candidates if c['id'] in ids]
-    return {'proposals':selected, 'trace':[[r[0],r[4]] for r in bars],
+    return {'proposals':selected, **({'candles':[r[:5] for r in bars]} if focus=='patterns' else {}), 'trace':[[r[0],r[4]] for r in bars],
             'stale':frame['stale'], 'evaluated':len(candidates)}

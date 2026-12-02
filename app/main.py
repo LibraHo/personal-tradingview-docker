@@ -11,12 +11,13 @@ import sqlite3
 import subprocess
 import sys
 import time
-from contextlib import asynccontextmanager, contextmanager
+from contextlib import asynccontextmanager, contextmanager, nullcontext
 from contextvars import ContextVar
 from functools import wraps
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from zoneinfo import ZoneInfo
+from typing import Literal
 
 from fastapi import FastAPI, HTTPException, Request, WebSocket, WebSocketDisconnect
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
@@ -320,6 +321,15 @@ def scope_for(symbol, period=None):
     return f'{identity}/{basis}/{revision}'
 
 
+def chart_prices(symbol, adjustment):
+    if adjustment is None:
+        return nullcontext()
+    feed = market_data.for_market(symbol)
+    if adjustment != 'none' or adjustment not in feed.provider.adjustments:
+        raise HTTPException(422, '当前历史行情源不支持指定的复权口径')
+    return feed.using_adjustment(adjustment)
+
+
 def scoped(function):
     parameters = signature(function)
     @wraps(function)
@@ -331,6 +341,10 @@ def scoped(function):
             symbol, period = args_by_name['key'][:2]
         else:
             symbol, period = args_by_name['symbol'], args_by_name.get('period')
+        with chart_prices(symbol, args_by_name.get('adjustment')):
+            return await run(symbol, period, args, kwargs)
+
+    async def run(symbol, period, args, kwargs):
         try:
             scope = scope_for(symbol, period)
         except ValueError as exc:
@@ -714,14 +728,15 @@ async def actual_price_bars(*args, **kwargs):
 
 @app.get('/api/bars')
 async def bars_response(symbol: str, period: str = '5m', mode: str = 'all', days: int | None = None,
-                        limit: int = 5000, refresh: bool = False, prefer_cache: bool = False):
-    result = await bars(symbol, period, mode, days, limit, refresh, prefer_cache)
+                        limit: int = 5000, refresh: bool = False, prefer_cache: bool = False,
+                        adjustment: Literal['none'] | None = None):
+    result = await bars(symbol, period, mode, days, limit, refresh, prefer_cache, adjustment)
     return await asyncio.to_thread(JSONResponse, result)
 
 
 @scoped
 async def bars(symbol: str, period: str = '5m', mode: str = 'all', days: int | None = None, limit: int = 5000,
-               refresh: bool = False, prefer_cache: bool = False):
+               refresh: bool = False, prefer_cache: bool = False, adjustment: Literal['none'] | None = None):
     try:
         key = validate(symbol, period, mode)
     except ValueError as exc:
@@ -757,7 +772,7 @@ def remember_history_window(key, start, end):
 
 @app.get('/api/bars/window')
 @scoped
-async def bars_window(symbol: str, period: str, mode: str, start: int, end: int):
+async def bars_window(symbol: str, period: str, mode: str, start: int, end: int, adjustment: Literal['none'] | None = None):
     try:
         key = validate(symbol, period, mode)
     except ValueError as exc:
@@ -783,7 +798,7 @@ async def bars_window(symbol: str, period: str, mode: str, start: int, end: int)
 
 @app.get('/api/bars/older')
 @scoped
-async def older_bars(symbol: str, period: str, mode: str, before: int, limit: int = 1000):
+async def older_bars(symbol: str, period: str, mode: str, before: int, limit: int = 1000, adjustment: Literal['none'] | None = None):
     try:
         key = validate(symbol, period, mode)
     except ValueError as exc:
@@ -823,7 +838,8 @@ async def older_bars(symbol: str, period: str, mode: str, before: int, limit: in
 
 @app.get('/api/indicators')
 async def indicators(symbol: str, period: str, mode: str, name: str, params: str = '{}', reset: str = 'session', days: int | None = None):
-    response = await bars(symbol, period, mode, days)
+    adjustment = 'none' if name.upper() in ('CHIEF_RESONANCE', 'CHIEF_RESONANCE_PANE') else None
+    response = await bars(symbol, period, mode, days, adjustment=adjustment)
     try:
         check_inputs(response['bars'], name.upper())
         values = calculate(response['bars'], name.upper(), json.loads(params), reset)
@@ -872,6 +888,7 @@ async def opening_range(symbol: str, date: str | None = None):
 
 
 class PythonIndicatorRequest(BaseModel):
+    adjustment: Literal['none'] | None = None
     symbol: str = ''
     period: str = '5m'
     mode: str = 'all'
@@ -902,7 +919,8 @@ async def python_indicator(request: PythonIndicatorRequest):
     except (SyntaxError, ValueError) as exc:
         raise HTTPException(400, python_validation_error(exc))
     days = default_history_days(key[1], key[0])
-    bars_data = await asyncio.to_thread(read_bars, key, days, 5000)
+    with chart_prices(key[0], request.adjustment):
+        bars_data = await asyncio.to_thread(read_bars, key, days, 5000)
     if not bars_data:
         raise HTTPException(409, '请先加载该图表的 K 线')
     try:

@@ -4,6 +4,7 @@ import hashlib
 import json
 import secrets
 import time
+from typing import Literal
 from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request, Response
 from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials
 from pydantic import BaseModel, Field
@@ -72,6 +73,14 @@ class LimitBoardSnapshot(BaseModel):
     stale: bool
     source: str
     error: str | None = None
+
+
+class StockWatch(BaseModel):
+    request_id: str = Field(pattern=r'^[a-f0-9]{32}$')
+    symbol: str = Field(min_length=4,max_length=32)
+    plan: Plan
+    interval_seconds: int = Field(default=120,ge=30,le=86400)
+    event_mode: Literal['on_enter','each_bar'] = 'on_enter'
 
 
 class Monitor(BaseModel):
@@ -236,6 +245,10 @@ def install(app, service):
     @both('/jobs/{ident}/resume',['POST'])
     async def resume(ident:str):
         return await invoke(service.control, ident, 'resume')
+
+    @both('/stock-watches',['POST'])
+    async def create_stock_watch(body:StockWatch):
+        return await invoke(asyncio.to_thread, service.create_stock_watch, body.model_dump())
 
     @both('/monitors',['GET'])
     def monitors():return {'items':service.list('monitors')}

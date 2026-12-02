@@ -256,3 +256,5 @@
 .scan-audit details { font-size: 12px; }
 .scan-job-history-table table { min-width: 880px; }
 @container (max-width: 640px) { .scan-audit { padding: 12px; } .scan-audit-overview, .scan-audit-operands { grid-template-columns: minmax(0,1fr); } }
+
+.watch-draft label{display:grid;gap:.5rem}.watch-draft textarea{width:100%;box-sizing:border-box;font:inherit}.watch-draft button{margin-top:.5rem}

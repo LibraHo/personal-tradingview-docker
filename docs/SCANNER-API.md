@@ -32,10 +32,32 @@ OpenAPI：`http://192.168.101.103:8088/openapi.json`，交互文档 `/docs`。�
 | `/plans/{id}/copy`、`/plans/{id}/run` | POST 复制、提交后台扫描 |
 | `/jobs`、`/jobs/{id}` | GET 最近任务、进度/结果/失败项 |
 | `/jobs/{id}/cancel` | POST 取消（当前上游请求返回后停止） |
+| `/stock-watches` | POST 原子创建单只股票的方案并启动盯盘，返回监控对象及 id。 |
 | `/monitors`、`/monitors/{id}` | GET/POST、GET 持久监控 |
 | `/monitors/{id}/start`、`/monitors/{id}/pause` | POST 启动/暂停后续扫描；可另行取消正在执行的 job |
 | `/events?after=0&limit=100` | GET 增量事件；过滤 monitor_id/symbol/market/period/plan_id/confirmation；next_cursor/has_more |
 | `/health` | GET 行情连接、调度器、最后成功扫描、监控异常 |
+
+## 个股盯盘
+
+调用 `POST /api/v1/stock-watches` 需要 manage 权限。每次新建时生成一个 32 位小写十六进制 request_id。重试相同请求时沿用该值，内容变更时使用新值。同一标识用于不同条件会返回 409。scope 由服务端按 symbol 固定。
+
+```json
+{
+  "request_id": "7b21e8db004946f5b69472befecf489d",
+  "symbol": "US.AAPL",
+  "plan": {
+    "name": "15 分钟 MACD 底背离",
+    "periods": ["15m"],
+    "live": false,
+    "rules": [{"left":{"name":"MACD","line":"底背离"},"op":"eq","right":{"name":"NUMBER","value":1}}]
+  },
+  "interval_seconds": 120,
+  "event_mode": "on_enter"
+}
+```
+
+使用返回的 id 暂停、恢复或查询事件，见上表。列表查询需要 read 权限，从 `items` 中筛选 `plan.scope.selection == "watch"` 可得到新建的个股盯盘任务。渠道在该任务的「配置推送」里选择。
 
 ## 通用条件
 

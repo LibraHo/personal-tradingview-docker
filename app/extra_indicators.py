@@ -2,7 +2,7 @@
 from collections import deque
 
 DEFAULTS = {'WMA': 20, 'VWMA': 20, 'DC': 20, 'STOCH': 14, 'CCI': 20,
-            'WR': 14, 'ROC': 9, 'MOM': 10, 'OBV': 14, 'CMF': 20}
+            'WR': 14, 'ROC': 9, 'MOM': 10, 'OBV': 14, 'CMF': 20, 'VORTEX': 14}
 
 
 def period(params, key, default):
@@ -48,6 +48,18 @@ def calculate_extra(bars, name, params):
     close = [b['close'] for b in bars]
     volume = [b['volume'] for b in bars]
     n = period(params, 'period', DEFAULTS[name])
+    if name == 'VORTEX':
+        # N movements need N+1 bars; the first movement is undefined.
+        tr = [None if i == 0 else max(b['high']-b['low'], abs(b['high']-close[i-1]),
+                                    abs(b['low']-close[i-1])) for i, b in enumerate(bars)]
+        denominator = rolling_sum(tr, n)
+        result = {}
+        for key, current, previous in [('VI+', 'high', 'low'), ('VI-', 'low', 'high')]:
+            movement = [None if i == 0 else abs(b[current]-bars[i-1][previous]) for i, b in enumerate(bars)]
+            numerator = rolling_sum(movement, n)
+            result[key] = [None if x is None or total is None or total <= 0 else x/total
+                           for x, total in zip(numerator, denominator)]
+        return result
     if name == 'OBV':
         total, result = 0, []
         for i, value in enumerate(close):

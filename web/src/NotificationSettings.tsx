@@ -10,7 +10,7 @@ const empty=():Channel=>({id:'',name:'通知渠道',enabled:false,has_url:false,
 const base='/api/trade/notifications';
 const labels:Record<string,string>={pending:'等待发送',sending:'正在发送',accepted:'接收端已接收',retry:'等待重试',failed:'发送失败',unknown:'结果待核对',cancelled:'已取消'};
 
-export default function NotificationSettings({secureUrl}:{secureUrl:string}){
+export default function NotificationSettings({secureUrl,monitorId}:{secureUrl:string;monitorId?:string|null}){
  const [state,setState]=useState<State|null>(null),[edit,setEdit]=useState<Channel>(empty),[url,setUrl]=useState(''),[headers,setHeaders]=useState(''),[extra,setExtra]=useState('{}');
  const [busy,setBusy]=useState(false),[notice,setNotice]=useState(''),[error,setError]=useState('');
  const secure=location.protocol==='https:'&&secureChart;
@@ -21,9 +21,17 @@ export default function NotificationSettings({secureUrl}:{secureUrl:string}){
   return data;
  }
  async function load(){const next=await request();setState(next)}
- useEffect(()=>{if(secure)void load().catch(e=>setError(e.message))},[secure]);
+ useEffect(()=>{
+   let active=true;
+   if(secure)request().then((data:State)=>{
+     if(!active)return;
+     setState(data);
+     if(monitorId&&data.monitors.some(m=>m.id===monitorId))setEdit({...empty(),monitor_ids:[monitorId]});
+   }).catch(e=>{if(active)setError(e.message)});
+   return ()=>{active=false};
+ },[secure,monitorId]);
  async function action(fn:()=>Promise<void>){if(busy)return;setBusy(true);setNotice('');setError('');try{await fn()}catch(e){setError(e instanceof SyntaxError?'请求头和附加字段必须是有效的 JSON 对象。':e instanceof TypeError?'未收到服务器确认，请重新读取核对结果。':(e as Error).message)}finally{setBusy(false)}}
- function choose(c:Channel){setEdit({...c,monitor_ids:[...c.monitor_ids]});setUrl('');setHeaders('');setExtra(JSON.stringify(c.extra_fields||{},null,2));setNotice('');setError('')}
+ function choose(c:Channel){setEdit({...c,monitor_ids:monitorId&&state?.monitors.some(m=>m.id===monitorId)?[...new Set([...c.monitor_ids,monitorId])]:[...c.monitor_ids]});setUrl('');setHeaders('');setExtra(JSON.stringify(c.extra_fields||{},null,2));setNotice('');setError('')}
  async function save(){
   const {id,has_url,has_headers,...body}=edit;
   const saved=await request('/channels'+(id?'/'+id:''),id?'PUT':'POST',{...body,url:url||null,headers:headers.trim()?JSON.parse(headers):null,extra_fields:JSON.parse(extra)});

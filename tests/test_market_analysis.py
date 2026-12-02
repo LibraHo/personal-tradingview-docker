@@ -30,6 +30,20 @@ class MarketAnalysisTests(unittest.TestCase):
         self.bars = self.enterContext(patch.object(market_analysis, 'recent_bars'))
         self.agent = self.enterContext(patch.object(market_analysis, 'complete', return_value='测试解读'))
 
+    def test_report_receives_same_pattern_as_drawing(self):
+        from test_chart_patterns import sample
+        rows=sample([(0,110),(4,98),(9,108),(14,98.3),(18,104),(22,110)])
+        bars=[dict(zip(market_analysis.COLUMNS,r),session='regular') for r in rows+[rows[-1]]]
+        self.bars.return_value={'bars':bars,'stale':False}
+        body={**self.chart,'references':[]}
+        report=self.client.post(self.path,json=body)
+        self.assertEqual(report.status_code,200,report.text)
+        facts=self.agent.call_args.args[-1]['frames'][0]['patterns']
+        preview=self.client.post(self.path,json={**body,'drawing_focus':'patterns'})
+        self.assertEqual(preview.status_code,200,preview.text)
+        self.assertEqual(facts,preview.json()['proposals'])
+        self.assertTrue(any(p['label']=='W 底' and p['status']=='收盘突破颈线' for p in facts))
+
     def test_archived_job_survives_server_restart_and_is_scoped(self):
         self.bars.return_value={'bars':[dict(time=1,open=5,high=6,low=4,close=5,volume=100,session='regular')]}
         headers={'X-Analysis-Archive':'a'*64}
@@ -93,6 +107,33 @@ class MarketAnalysisTests(unittest.TestCase):
         self.assertTrue(coverage[1]['stale'])
         self.assertTrue(coverage[2]['issue'])
         self.assertEqual(coverage[0]['last'], 99)
+
+    def test_only_selected_indicators_reach_agent(self):
+        self.bars.return_value = {'bars': [
+            dict(time=i, open=i, high=i+1, low=i-1, close=i, volume=50, session='regular')
+            for i in range(1, 31)]}
+        response = self.client.post(self.path, json={**self.chart, 'indicators':['SMA'], 'references':[]})
+        response.raise_for_status()
+        frame = self.agent.call_args.args[-1]['frames'][0]
+        self.assertEqual(set(frame['indicators']), {'SMA'})
+        self.assertEqual(frame['indicators']['SMA']['lines']['MA5'], [26,27,28])
+        self.assertEqual(response.json()['indicators'], ['SMA'])
+
+
+    def test_watch_draft_validates_model_and_uses_chart_scope(self):
+        import json
+        body = {**self.chart, 'watch_instruction':'收盘价上穿 20'}
+        rule = {'left':{'name':'PRICE','line':'close'}, 'op':'cross_above', 'right':{'name':'NUMBER','value':20}}
+        draft = {'name':'上穿 20', 'rules':[rule], 'scope':{'kind':'all'}}
+        self.agent.return_value = json.dumps(draft)
+        reply = self.client.post(self.path, json=body)
+        reply.raise_for_status()
+        self.assertEqual(reply.json()['scope'], {'kind':'symbols','market':'US','symbols':['US.AAPL']})
+        self.assertEqual(reply.json()['periods'], ['1m'])
+        rule['op'] = 'invalid'
+        self.agent.return_value = json.dumps(draft)
+        self.assertEqual(self.client.post(self.path, json=body).status_code, 422)
+        self.bars.assert_not_called()
 
     def test_primary_required_and_references_validated(self):
         chart = dict(symbol='SH.600519', period='1d', mode='all')

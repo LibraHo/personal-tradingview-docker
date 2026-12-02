@@ -8,8 +8,8 @@ import {periodNames, type PlanPeriod} from './tradeBookClient';
 import './market-analysis.css';
 
 type Mode = 'regular' | 'extended' | 'all';
-export type AnalysisChart = {symbol:string; period:PlanPeriod; mode:Mode};
-type Options = {enabled:boolean; higher:PlanPeriod[]; defaults:PlanPeriod[]};
+export type AnalysisChart = {symbol:string; period:PlanPeriod; mode:Mode; adjustment?:'none'};
+type Options = {enabled:boolean; higher:PlanPeriod[]; defaults:PlanPeriod[];indicators:Record<string,string>};
 type ArchiveRow = AnalysisChart & {id:string; started:string; completed:string};
 type ArchivePage = {reports:ArchiveRow[]; next:number|null};
 const stamp = (value:string)=>new Date(value).toLocaleString('zh-CN',{hour12:false});
@@ -61,7 +61,7 @@ async function read<T>(response:Response):Promise<T> {
 }
 
 export default function MarketAnalysis({chart,onClose,onSettings,onApply,busy,onStart,opened,onOpen}:{
-  busy:boolean; onStart:(refs:PlanPeriod[])=>void; opened:OpenReport|null; onOpen:(item:OpenReport)=>void;
+  busy:boolean; onStart:(refs:PlanPeriod[],indicators:string[])=>void; opened:OpenReport|null; onOpen:(item:OpenReport)=>void;
   chart:AnalysisChart; onClose:()=>void; onSettings:()=>void; onApply:(batch:AnalysisDrawingBatch)=>void;
 }) {
   const [view,setView] = useState<'analysis'|'drawings'|'history'>('analysis');
@@ -69,6 +69,7 @@ export default function MarketAnalysis({chart,onClose,onSettings,onApply,busy,on
 
   const [options,setOptions] = useState<Options|null>(null);
   const [refs,setRefs] = useState<PlanPeriod[]>([]);
+  const [indicators,setIndicators]=useState<string[]>([]);
   const [attempt,setAttempt] = useState(0);
 
   const [error,setError] = useState('');
@@ -110,9 +111,13 @@ export default function MarketAnalysis({chart,onClose,onSettings,onApply,busy,on
           disabled={!refs.includes(p)&&refs.length>=3} onChange={e=>{
             setRefs(e.target.checked?[...refs,p]:refs.filter(x=>x!==p));setError('');
           }}/>{periodNames[p]}</label>)}</fieldset>}
-      <p>使用最新量价数据，主周期最多 80 根{refs.length>0?'，每个参考周期最多 40 根':''}。</p>
+      <fieldset className="analysis-choices" disabled={busy}><legend>参考指标</legend>
+        {Object.entries(options.indicators||{}).map(([key,label])=><label key={key}><input type="checkbox" checked={indicators.includes(key)}
+          onChange={e=>setIndicators(values=>e.target.checked?[...values,key]:values.filter(x=>x!==key))}/>{label}</label>)}
+      </fieldset>
+      <p>分析顶底形态、旗形和趋势线。主周期最多 80 根{refs.length>0?'，每个参考周期最多 40 根':''}。</p>
       <div className="analysis-actions">
-        <button type="button" className="analysis-run" disabled={busy} onClick={()=>onStart(refs)}>
+        <button type="button" className="analysis-run" disabled={busy} onClick={()=>onStart(refs,indicators)}>
           {busy?<LoaderCircle className="analysis-spinner" size={15} aria-hidden="true"/>:<Sparkles size={15} aria-hidden="true"/>}
           {busy?'正在分析…':result?'重新分析':'开始分析'}
         </button>
@@ -124,6 +129,7 @@ export default function MarketAnalysis({chart,onClose,onSettings,onApply,busy,on
     {view==='analysis' && (error||opened?.error) && <p role="alert">{error||opened?.error} {!options && <button onClick={()=>setAttempt(a=>a+1)}>重试</button>}</p>}
     {view==='analysis' && result && <section className="analysis-card" aria-label="分析结果">
       <h3>盘面解读</h3><p className="report-time">开始 {stamp(result.started)} · 完成 {stamp(result.completed)}</p>
+      {Boolean(result.indicators?.length)&&<p>参考指标 · {result.indicators?.map(key=>options?.indicators?.[key]||key).join('、')}</p>}
       <div className="analysis-text">{result.analysis}</div>
       <details className="analysis-samples"><summary>行情样本 <small>{us?'美东时间':'北京时间'}</small></summary>
       <ul>{result.coverage.map(f=><li key={f.period}><strong>{periodNames[f.period]}</strong> · {sessions[f.mode]} · {f.count} 根

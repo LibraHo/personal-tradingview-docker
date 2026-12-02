@@ -28,6 +28,20 @@ class APITests(unittest.TestCase):
             with db:yield db
         finally:db.close()
     def headers(self,t):return {'Authorization':'Bearer '+t['token']}
+    def test_single_stock_watch_is_atomic_and_retryable(self):
+        rule = {'left':{'name':'MACD','line':'底部结构'},'op':'eq','right':{'name':'NUMBER','value':1}}
+        payload = {'symbol':'US.AAPL','request_id':'1'*32,'plan':{'rules':[rule],'periods':['5m'],'live':False}}
+        path = '/api/scanner/stock-watches'
+        monitor = self.client.post(path,json=payload)
+        monitor.raise_for_status()
+        self.assertEqual(monitor.json()['plan']['scope']['symbols'], ['US.AAPL'])
+        self.assertEqual(monitor.json()['id'], self.client.post(path,json=payload).json()['id'])
+        self.assertEqual(self.client.post(path,json={**payload,'interval_seconds':60}).status_code,409)
+        rule['left']['line'] = 'invalid'
+        self.assertEqual(self.client.post(path,json={**payload,'request_id':'2'*32}).status_code,422)
+        self.assertEqual(len(self.s.list('plans')),1)
+        self.assertEqual(len(self.s.list('monitors')),1)
+
     def test_markets_and_bars_use_per_market_price_and_live_sources(self):
         from unittest.mock import AsyncMock, Mock, patch
         sources = {'US': {'history':'equities', 'live':'stream', 'adjustment':'none', 'calendar':'sessions'},

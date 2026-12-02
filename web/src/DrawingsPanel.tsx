@@ -1,5 +1,6 @@
 import {useEffect,useRef,useState} from 'react';
 import {measureNames,measureLabel,type MeasureDrawing,drawingStyle,fibPrices,DEFAULT_FIB_LEVELS,type FibDrawing,type HorizontalDrawing,type TrendDrawing,type DrawingStyle,type DrawingKind,type DrawingSelection} from './drawingTools';
+import {patternSegmentName} from './patternTools';
 const names={horizontal:'水平线',trend:'趋势线',fib:'斐波那契',measure:'测量线'};
 function StyleControls({value,kind,index,onChange}:{value:DrawingStyle;kind:DrawingKind;index:number;onChange:(style:DrawingStyle)=>void}){
  const style=drawingStyle(value,kind),name=names[kind];
@@ -27,7 +28,7 @@ export default function DrawingsPanel({horizontal,trends,fibos,measures,onMeasur
    {expanded===line.id&&<div className="drawing-object-editor"><StyleControls value={line} kind="horizontal" index={i} onChange={patch}/><label>价格<input aria-label={'水平线价格 '+(i+1)} type="number" step="0.01" value={line.price} onChange={e=>positive(e.target.value)&&patch({price:Number(e.target.value)})}/></label></div>}
   </section>})}
   {trends.map((line,i)=>{const patch=(style:Partial<TrendDrawing>)=>onTrends(trends.map(v=>v.id===line.id?{...v,...style}:v));return <section className={`drawing-object ${selected?.id===line.id?'is-selected':''} ${line.visible===false?'is-hidden':''}`} data-drawing-id={line.id} key={line.id}>
-   {heading('trend',line.id,i,line,patch,()=>onTrends(trends.filter(v=>v.id!==line.id)))}<small className="drawing-coordinate">{line.points.map(p=>p.price.toFixed(2)).join(' → ')}</small>
+   {heading('trend',line.id,i,line,patch,()=>onTrends(trends.filter(v=>v.id!==line.id)),patternSegmentName(line.id))}<small className="drawing-coordinate">{line.points.map(p=>p.price.toFixed(2)).join(' → ')}</small>
    {expanded===line.id&&<div className="drawing-object-editor"><StyleControls value={line} kind="trend" index={i} onChange={patch}/><label>延长<select aria-label={`趋势线 ${i+1} 延长`} value={line.extend||'none'} onChange={e=>patch({extend:e.target.value as TrendDrawing['extend']})}><option value="none">仅线段</option><option value="right">向右延长</option><option value="left">向左延长</option><option value="both">双向延长</option></select></label>{line.points.map((p,k)=><label key={k}>{k?'终点价':'起点价'}<input type="number" step="0.01" aria-label={`趋势线 ${i+1} ${k?'终点价':'起点价'}`} value={p.price} onChange={e=>positive(e.target.value)&&patch({points:line.points.map((q,n)=>n===k?{...q,price:Number(e.target.value)}:q)})}/></label>)}</div>}
   </section>})}
   {measures.map((line,i)=>{

@@ -108,3 +108,12 @@
 .instrument-meta > span + span::before {content:'·';padding-inline:6px;}
 .instrument-meta .multi-chart-active {display:none;}
 .charts-grid:not(.cols-1) .instrument-meta .multi-chart-active {display:inline;}
+
+.chart-head .quote > small {font-size:11px;line-height:1.1;color:var(--theme-muted,#93a6bf)}
+
+.chart-canvas {isolation:isolate;}
+.compact-chart-tools > .chart-command-menu:first-child .chart-command-list {
+ display:grid;grid-template-columns:repeat(2,minmax(0,1fr));width:min(260px,80vw);
+ max-height:min(52vh,360px);overflow-y:auto;
+}
+.compact-chart-tools > .chart-command-menu:first-child .chart-command-list hr {grid-column:1 / -1;}

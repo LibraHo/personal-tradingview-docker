@@ -3,13 +3,15 @@ import bisect
 import math
 import time
 from .indicators import calculate, check_inputs
+from .stock_watch_signals import STRUCTURE_LINES, structure_lines, DIVERGENCE_LINES, divergence_lines
 from .tdx_indicators import SPEC as TDX_SPEC
 
 PERIODS = {'1m','5m','15m','30m','60m','120m','240m','1d','1w','1mo'}
 LINES = {'PRICE':['close','open','high','low','volume'], 'NUMBER':[],
  'SMA':['main'],'EMA':['main'],'SIXPULSE':['REDS','GREENS','MACD','KDJ','RSI','LWR','BBI','MTM'],
- 'MACD':['macd','signal','hist'],'RSI':['main'],'BOLL':['upper','mid','lower'],
- 'VOLUME':['volume','average'],'DMI':['plus_di','minus_di','adx'],'ATR':['main']}
+ 'MFI':['main'], 'KC':['upper','mid','lower'], 'TRIX':['main','signal'], 'PPO':['main','signal','hist'], 'AROON':['up','down'], 'AO':['hist'],
+ 'KDJ':['k','d','j'], 'MACD':['macd','signal','hist', *STRUCTURE_LINES, *DIVERGENCE_LINES],'RSI':['main'],'BOLL':['upper','mid','lower'],
+ 'VOLUME':['volume','average'],'DMI':['plus_di','minus_di','adx'],'ATR':['main'], 'VORTEX':['VI+','VI-']}
 OPS = {'gt','gte','lt','lte','eq','cross_above','cross_below','reach','fall','enter_eq','rise_eq','fall_eq'}
 LINES.update({name: [key for key, value in item['outputs'].items() if value is not None]
               for name, item in TDX_SPEC['indicators'].items()})
@@ -61,12 +63,16 @@ def series(bars, o):
     elif name == 'PRICE': result = [b[line] for b in bars]
     else:
         values = calculate(bars, name, params)
-        if name == 'SIXPULSE' and line in ('REDS','GREENS'):
+        if name == 'MACD' and line in STRUCTURE_LINES:
+            result = structure_lines(bars, values['macd'], values['hist'])[line]
+        elif name == 'MACD' and line in DIVERGENCE_LINES:
+            result = divergence_lines(bars, values['macd'])[line]
+        elif name == 'SIXPULSE' and line in ('REDS','GREENS'):
             result = [None if x is None else x if line=='REDS' else 6-x for x in values['SCORE']]
         else: result = values[line]
     scale = o.get('scale',1)
     warmup=int(params.get('period',1)) if name in defaults else 1
-    if name=='MACD':warmup=int(params.get('slow',26))+int(params.get('signal',9))
+    if name=='MACD' and line not in (*STRUCTURE_LINES,*DIVERGENCE_LINES):warmup=int(params.get('slow',26))+int(params.get('signal',9))
     if name=='DMI':warmup*=2
     values=[v*scale if i>=warmup-1 and v is not None and math.isfinite(v) else None for i,v in enumerate(result)]
     offset=o.get('offset',0)

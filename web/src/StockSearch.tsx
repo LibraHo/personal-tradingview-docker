@@ -1,18 +1,19 @@
 import {useEffect, useId, useRef, useState} from 'react';
 
-type Result = {symbol:string; name:string; kind:'stock'|'index'|'etf'};
+type Result = {symbol:string; name:string; kind?:'stock'|'index'|'etf'|'us_equity'};
 type Props = {
-  market:'US'|'CN'; query:string; onQuery:(value:string)=>void;
+  market:'US'|'CN'; knownNames:Record<string,string>; query:string; onQuery:(value:string)=>void;
   onView:(symbol?:string,name?:string)=>void; onAdd:(symbol?:string,name?:string)=>void;
 };
 
-export default function StockSearch({market,query,onQuery,onView,onAdd}:Props) {
+export default function StockSearch({market,knownNames,query,onQuery,onView,onAdd}:Props) {
   const [results,setResults]=useState<Result[]>([]);
   const [open,setOpen]=useState(false), [loading,setLoading]=useState(false);
   const [message,setMessage]=useState(''), [selected,setSelected]=useState(0);
   const [composing,setComposing]=useState(false);
   const navigated=useRef(false);
   const cache=useRef(new Map<string,{results:Result[];expires:number}>());
+  const candidates=useRef(new Map<string,Result>());
   const id=useId(), cn=market==='CN', expanded=open&&Boolean(query.trim());
   const example=cn?'SH.000001':'US.AAPL';
 
@@ -23,6 +24,15 @@ export default function StockSearch({market,query,onQuery,onView,onAdd}:Props) {
     const hit=cache.current.get(key);
     setMessage('');
     if(hit&&hit.expires>Date.now()){setResults(hit.results);setLoading(false);return}
+    const pool=new Map<string,Result>();
+    for(const [symbol,name] of Object.entries(knownNames)){
+      if(cn?/^(SH|SZ)\.\d{6}$/.test(symbol):symbol.startsWith('US.'))pool.set(symbol,{symbol,name});
+    }
+    for(const [symbol,row] of candidates.current)pool.set(symbol,row);
+    const local=[...pool.values()].filter(r=>r.symbol.toLowerCase().includes(keyword)||r.name.toLowerCase().replace(/\s/g,'').includes(keyword));
+    const exact=(r:Result)=>[r.symbol,r.symbol.slice(3),r.name].some(v=>v.toLowerCase()===keyword);
+    local.sort((a,b)=>Number(exact(b))-Number(exact(a))||a.symbol.localeCompare(b.symbol));
+    setResults(local.slice(0,12));
     const controller=new AbortController();
     let timer:ReturnType<typeof setTimeout>;
     setLoading(true);
@@ -34,13 +44,17 @@ export default function StockSearch({market,query,onQuery,onView,onAdd}:Props) {
         const data=await response.json();
         if(controller.signal.aborted)return;
         const rows:Result[]=Array.isArray(data.results)?data.results:[];
+        for(const row of rows){
+          candidates.current.set(row.symbol,row);
+          if(candidates.current.size>512)candidates.current.delete(candidates.current.keys().next().value!);
+        }
         setResults(rows);
         setSelected(i=>Math.max(0,Math.min(i,rows.length-1)));
         setMessage(data.message||'');
-        if(data.refreshing)timer=setTimeout(search,1000);
-        if(!data.stale){
+        if(data.refreshing&&!rows.length)timer=setTimeout(search,2500);
+        if(rows.length||!data.stale){
           if(cache.current.size>=64)cache.current.delete(cache.current.keys().next().value!);
-          cache.current.set(key,{results:rows,expires:Date.now()+60000});
+          cache.current.set(key,{results:rows,expires:Date.now()+(data.stale?3000:60000)});
         }
       } catch {
         if(!controller.signal.aborted)setMessage('名称搜索暂不可用，可直接输入完整代码。');
@@ -48,9 +62,9 @@ export default function StockSearch({market,query,onQuery,onView,onAdd}:Props) {
         if(!controller.signal.aborted)setLoading(false);
       }
     };
-    timer=setTimeout(search,100);
+    timer=setTimeout(search,50);
     return ()=>{controller.abort();clearTimeout(timer)};
-  },[query,market,composing,open]);
+  },[query,market,composing,open,knownNames]);
 
   useEffect(()=>{
     if(open)document.getElementById(`${id}-${selected}`)?.scrollIntoView({block:'nearest',inline:'nearest'});
@@ -60,7 +74,7 @@ export default function StockSearch({market,query,onQuery,onView,onAdd}:Props) {
     const input=query.trim().toUpperCase();
     if(!input)return;
     const action=add?onAdd:onView;
-    const row=!loading?results[selected]:undefined;
+    const row=!loading||navigated.current?results[selected]:undefined;
     const fullCode=cn?/^(SH|SZ)\.\d{6}$/.test(input):/^US\.[A-Z0-9.]{1,12}$/.test(input);
     const bareTicker=!cn&&/^[A-Z0-9.]{1,12}$/.test(input);
     const nameMatch=row?.name.toUpperCase().includes(input);
@@ -99,11 +113,11 @@ export default function StockSearch({market,query,onQuery,onView,onAdd}:Props) {
       <button title="加入当前分组" aria-label="加入当前分组" onClick={()=>submit(true)}>＋</button>
     </div>
     {expanded&&<div className="stock-search-results" id={id} role="listbox" aria-label="证券搜索结果">
-      {loading&&<p role="status">正在搜索…</p>}
-      {!loading&&results.map((r,i)=><button key={r.symbol} id={`${id}-${i}`} role="option"
+      {loading&&!results.length&&<p role="status">正在搜索…</p>}
+      {results.map((r,i)=><button key={r.symbol} id={`${id}-${i}`} role="option"
         aria-selected={i===selected} className={i===selected?'highlighted':''} onMouseDown={e=>e.preventDefault()}
         onMouseEnter={()=>setSelected(i)} onClick={()=>{onView(r.symbol,r.name);setOpen(false)}}>
-        <strong>{r.name}</strong><span>{r.symbol} · {r.kind==='etf'?'ETF':r.kind==='index'?'指数':'股票'}</span>
+        <strong>{r.name}</strong><span>{r.symbol} · {r.kind==='etf'?'ETF':r.kind==='index'?'指数':r.kind?'股票':'本地记录'}</span>
       </button>)}
       {!loading&&(message||!results.length)&&<p role="status">{message||`未找到匹配证券，可输入完整代码，如 ${example}。`}</p>}
     </div>}

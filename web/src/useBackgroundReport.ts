@@ -4,7 +4,7 @@ import type {AnalysisChart} from './MarketAnalysis';
 import type {PlanPeriod} from './tradeBookClient';
 
 export type Report = {
-  analysis:string; started:string; completed:string;
+  analysis:string; indicators?:string[]; started:string; completed:string;
   coverage:{period:PlanPeriod;mode:AnalysisChart['mode'];count:number;last:number|null;stale:boolean;issue:string|null}[];
 };
 export type OpenReport = {chart:AnalysisChart; result?:Report; error?:string};
@@ -43,11 +43,11 @@ export function useBackgroundReport(onFinished:(item:OpenReport)=>void) {
     void monitor(pending);
     return ()=>controller.abort();
   },[pending]);
-  async function start(chart:AnalysisChart,references:PlanPeriod[]) {
+  async function start(chart:AnalysisChart,references:PlanPeriod[],indicators:string[]) {
     if(busy.current || pending) return;
     busy.current=true;setSubmitting(true);
     try {
-      const id=await submitAnalysis({...chart,references},undefined,true);
+      const id=await submitAnalysis({...chart,references,indicators},undefined,true);
       const task={id,chart};
       try {sessionStorage.setItem(pendingKey,JSON.stringify(task))} catch {}
       setPending(task);

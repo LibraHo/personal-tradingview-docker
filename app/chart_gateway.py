@@ -101,7 +101,8 @@ def register_chart_gateway(app, sessions, cookie):
         ledger = path.startswith('review/ledger/') and re.fullmatch(ledger_routes.get(request.method, r'(?!)'), ledger_path)
         review = ledger or request.method in review_methods.get(path, set()) or (
             request.method == 'PUT' and re.fullmatch(r'review/(?:rules/[a-z0-9-]{1,64}|(?:days|weeks)/[0-9]{4}-[0-9]{2}-[0-9]{2})', path))
-        if path not in allowed.get(request.method, set()) and not scanner and not retry_scan and not review and not (setting and request.method in {'GET', 'PUT'}):
+        stock_watch = request.method == 'POST' and path == 'scanner/stock-watches'
+        if path not in allowed.get(request.method, set()) and not stock_watch and not scanner and not retry_scan and not review and not (setting and request.method in {'GET', 'PUT'}):
             raise HTTPException(404, '行情接口不存在')
         body = await request.body()
         if len(body) > (524288 if review else 32768):
