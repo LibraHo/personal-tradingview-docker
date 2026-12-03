@@ -75,3 +75,54 @@
 .option-panel .trade-ticket-grid :is(input, select, .trade-inline > button) {
   min-height: 38px;
 }
+
+/* Let the page scroll the ticket and keep its actions in view while editing. */
+.trade-terminal:not(.trade-login) { overflow: visible; }
+.chart-trade-dock:has(.trade-embedded) { overflow: clip; }
+.trade-ticket .trade-card-title { margin-bottom: 8px; }
+.trade-ticket .stock-position-actions { margin-bottom: 10px; }
+.trade-ticket .stock-order-fields {
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 158px), 1fr));
+  align-items: start;
+  gap: 8px 12px;
+  margin-bottom: 8px;
+}
+.stock-order-fields .trade-inline input { min-width: 0; }
+.stock-order-fields label { gap: 4px; }
+.trade-terminal .stock-book-status, .stock-quote-line {
+  font-size: 11px;
+  color: var(--theme-muted, #8d9fb6);
+}
+.trade-ticket .trade-presets { margin: 6px 0; }
+.stock-order-settings { margin: 6px 0; font-size: 12px; }
+.stock-order-settings summary, .trade-named-presets summary {
+  cursor: pointer;
+  color: var(--theme-text-secondary, #9aacc2);
+  padding: 7px 0;
+}
+.stock-order-settings summary strong { margin-left: 6px; font-weight: 500; }
+.stock-order-settings .trade-ticket-grid { margin: 4px 0 10px; }
+.stock-order-actions {
+  position: sticky;
+  bottom: 0;
+  z-index: 3;
+  display: grid;
+  grid-template-columns: minmax(100px, 1fr) minmax(210px, 1fr);
+  align-items: center;
+  gap: 12px;
+  padding: 8px 0 max(8px, env(safe-area-inset-bottom));
+  background: var(--theme-surface, #111a26);
+  border-top: 1px solid var(--theme-border, #2a3545);
+}
+.stock-order-actions .trade-order-info { justify-content: flex-start; align-items: baseline; gap: 8px; padding: 0; border: 0; }
+.stock-order-actions .trade-buy-sell { gap: 8px; }
+.stock-order-actions button { min-height: 42px; }
+.trade-ticket .trade-order-guide { margin-top: 6px; padding: 6px 0; border: 0; }
+.trade-ticket .trade-named-presets { margin-top: 4px; padding-top: 0; }
+@media (max-width: 640px) {
+  .trade-ticket .stock-order-fields { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .trade-ticket .stock-position-actions span { flex-basis: auto; }
+  .stock-order-actions { grid-template-columns: minmax(60px, auto) minmax(0, 1fr); gap: 8px; }
+  .stock-order-actions .trade-order-info { display: grid; gap: 0; }
+  .stock-order-actions .trade-order-info strong { font-size: 16px; }
+}

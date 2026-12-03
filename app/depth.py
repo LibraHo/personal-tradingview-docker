@@ -3,8 +3,22 @@ import math
 import os
 import threading
 import time
+from datetime import datetime
+from zoneinfo import ZoneInfo
 
 from .market_flow import ticker_rows
+
+
+def us_book_timestamp(value):
+    if not value or value == 'N/A':
+        return None
+    try:
+        dt = datetime.fromisoformat(str(value))
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=ZoneInfo('America/New_York'))
+        return dt.timestamp()
+    except (ValueError, OSError, OverflowError):
+        return None
 
 
 def levels(book):
@@ -84,8 +98,10 @@ class DepthFeed:
                     state = str(data.iloc[0]['market_state']) if ret == mm.RET_OK and len(data) else 'UNKNOWN'
                     self.states[symbol] = (now, state)
                 data = dict(symbol=symbol, levels=levels(book), market_state=state,
-                    active=state in {'AFTERNOON', 'PRE_MARKET_BEGIN', 'AFTER_HOURS_BEGIN', 'OVERNIGHT'},
+                    active=state in {'MORNING', 'AFTERNOON', 'PRE_MARKET_BEGIN', 'AFTER_HOURS_BEGIN', 'OVERNIGHT'},
                     read_at=time.time(), bid_count=len(book.get('Bid', [])), ask_count=len(book.get('Ask', [])),
+                    bid_at=us_book_timestamp(book.get('svr_recv_time_bid')),
+                    ask_at=us_book_timestamp(book.get('svr_recv_time_ask')),
                     source_time_bid=book.get('svr_recv_time_bid') or None,
                     source_time_ask=book.get('svr_recv_time_ask') or None)
                 self.cache[symbol] = (now, data)
