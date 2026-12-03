@@ -1,9 +1,10 @@
 import json
 import unittest
+from unittest.mock import patch
 
 from fastapi import HTTPException
 
-from app.analysis_drawings import drawing_proposals, fibonacci_for_frame
+from app.analysis_drawings import adaptive_strokes, drawing_proposals, fibonacci_for_frame
 
 
 def row(i, close, volume=10):
@@ -60,6 +61,69 @@ class DrawingProposalsTests(unittest.TestCase):
         self.assertIn('2 次独立测试',support['evidence'])
         rows[-1]=row(len(rows)-1,98)
         self.assertFalse(any(p['id']=='support' for p in drawing_proposals(context(rows),'levels',select_all)['proposals']))
+
+    def test_strokes_keep_original_wick_times_after_directional_merges(self):
+        # Upward inclusion retains the earlier high. Downward inclusion retains
+        # the earlier low. Reflecting the prices exercises the opposite cases.
+        ranges = [(11,9),(14,11),(16,12),(15,13),(14,11),(13,10),
+                  (12,9),(10,6),(9,7),(12,8),(13,9)]
+        for reflect in (False, True):
+            rows = []
+            for i,(high,low) in enumerate(ranges):
+                if reflect:
+                    high,low = 30-low,30-high
+                mid = (high+low)/2
+                rows.append([1700000000+i*60,mid,high,low,mid,10])
+            result = drawing_proposals(context(rows),'strokes',lambda *_:self.fail('rule-based strokes'))
+            lines = result['proposals'][0]['lines']
+            self.assertEqual(len(lines),1)
+            self.assertEqual(lines[0]['points'],[
+                {'time':rows[2][0],'price':14 if reflect else 16},
+                {'time':rows[7][0],'price':24 if reflect else 6}])
+            self.assertEqual(result['candles'],[r[:5] for r in rows[:-1]])
+
+    def test_included_bars_cannot_supply_the_gap_between_fractals(self):
+        rows = [row(i,p) for i,p in enumerate([10,12,15,15,15,13,11,9,10,11])]
+        result = drawing_proposals(context(rows),'strokes',select_all)
+        self.assertEqual(result['proposals'],[])
+
+    def test_stroke_history_expands_until_two_full_six_stroke_results_match(self):
+        for cycle, counts, status in [(56,[79,159,319,639],'stable'), (2000,[79,159,319,639],'limit')]:
+            rows = [row(i, 100+abs(i%cycle-cycle//2)) for i in range(700)]
+            def older(before, limit):
+                page = [r for r in rows if r[0]<before][-limit:]
+                return {'bars':page,'next_before':page[0][0],'has_more':True,'stale':False}
+            result = adaptive_strokes(context(rows[-80:])['frames'][0],older)
+            self.assertEqual(result['lookback'],{'counts':counts,'status':status})
+            self.assertEqual(result['trace'][-1][0],rows[-2][0])
+
+    def test_stroke_history_partial_failure_and_series_change(self):
+        rows = [row(i, 100+abs(i%12-6)) for i in range(220)]
+        frame = {**context(rows[-80:])['frames'][0], 'series_revision':'raw'}
+        for extra, status, counts in [
+                ({'issue':'行情读取失败'}, 'unavailable', [79]),
+                ({'series_revision':'adjusted'}, 'changed', [79]),
+                ({'has_more':False}, 'exhausted', [79,89]),
+                ({'bars':[], 'has_more':True, 'next_before':rows[-80][0]}, 'unavailable', [79])]:
+            page = {'bars':rows[-90:-80],'stale':True,'series_revision':'raw', **extra}
+            result = adaptive_strokes(frame,lambda *_:page)
+            self.assertEqual(result['lookback'],{'status':status,'counts':counts})
+            self.assertEqual(result['trace'][-1][0], rows[-2][0])
+
+    def test_six_strokes_with_a_revised_endpoint_require_another_window(self):
+        rows = [row(i,100) for i in range(400)]
+        def older(cursor, limit):
+            page = [r for r in rows if r[0]<cursor][-limit:]
+            return {'bars':page, 'next_before':page[0][0], 'has_more':True, 'stale':False}
+        for field in ('time','price'):
+            def candidates(bars):
+                anchors = [{'time':r[0], 'price':r[4]} for r in bars[-7:]]
+                if len(bars)==79:
+                    anchors[0][field] += 1
+                return [{'lines':[{'points':[a,b]} for a,b in zip(anchors,anchors[1:])]}]
+            with patch('app.analysis_drawings.stroke_candidates',side_effect=candidates):
+                result = adaptive_strokes(context(rows[-80:])['frames'][0],older)
+            self.assertEqual(result['lookback'],{'status':'stable','counts':[79,159,319]})
 
     def test_fib_projection_uses_trend_direction_and_confirmed_breakout(self):
         for sign in [1,-1]:

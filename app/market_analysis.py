@@ -10,7 +10,7 @@ from fastapi import Header, HTTPException, Query
 from fastapi.responses import JSONResponse
 from pydantic import Field
 
-from .analysis_drawings import drawing_proposals, fibonacci_for_frame, confirmed_bars, pattern_proposals
+from .analysis_drawings import adaptive_strokes, drawing_proposals, fibonacci_for_frame, confirmed_bars, pattern_proposals
 from .analysis_archive import ReportArchive, timestamp
 from .agent_client import complete
 from .agent_settings import active_config
@@ -65,7 +65,6 @@ def reference_periods(chart):
 
 
 def recent_bars(symbol, period, mode, limit, adjustment=None):
-    base = os.getenv('MARKET_INTERNAL_URL', 'http://market:8000').rstrip('/')
     if period == '1mo':
         days = (limit + 1) * 31
     elif period == '1w':
@@ -77,10 +76,16 @@ def recent_bars(symbol, period, mode, limit, adjustment=None):
     params = dict(symbol=symbol, period=period, mode=mode, limit=limit, days=days)
     if adjustment:
         params['adjustment'] = adjustment
+    return read_analysis_bars(params)
+
+
+def read_analysis_bars(params):
     if local_bar_reader is not None:
         return local_bar_reader(params)
+    base = os.getenv('MARKET_INTERNAL_URL', 'http://market:8000').rstrip('/')
+    path = '/api/bars/older' if 'before' in params else '/api/bars'
     query = parse.urlencode(params)
-    with request.urlopen(base + '/api/bars?' + query, timeout=45) as response:
+    with request.urlopen(base + path + '?' + query, timeout=45) as response:
         return json.load(response)
 
 
@@ -99,15 +104,20 @@ def indicator_snapshot(rows, names):
     return result
 
 
-def sample(chart, period, limit):
+def sample(chart, period, limit, before=None):
     mode = 'regular' if period in LONG or not chart.symbol.startswith('US.') else chart.mode
     item = {'period': period, 'mode': mode, 'bars': [], 'stale': False}
     try:
         names = getattr(chart, 'indicators', [])
         basis = 'none' if 'CHIEF_RESONANCE_PANE' in names else chart.adjustment
-        data = recent_bars(chart.symbol, period, mode, limit, **({'adjustment': basis} if basis else {}))
+        adjustment = {'adjustment': basis} if basis else {}
+        if before is None:
+            data = recent_bars(chart.symbol, period, mode, limit, **adjustment)
+        else:
+            data = read_analysis_bars(dict(symbol=chart.symbol, period=period, mode=mode,
+                                           before=before, limit=limit, **adjustment))
         accepted = []
-        item.update({key: data[key] for key in ('provider','adjustment') if key in data})
+        item.update({key: data[key] for key in ('provider','adjustment','series_revision','has_more','next_before') if key in data})
         for bar in data['bars'][-limit:]:
             if period not in LONG and (mode == 'regular' and bar['session'] != 'regular'
                                        or mode == 'extended' and bar['session'] == 'overnight'):
@@ -123,7 +133,7 @@ def sample(chart, period, limit):
         item['stale'] = bool(data.get('stale'))
     except (OSError, ValueError, KeyError, TypeError, HTTPException):
         item['issue'] = '行情读取失败'
-    if not item['bars'] and 'issue' not in item:
+    if not item['bars'] and 'issue' not in item and 'has_more' not in item:
         item['issue'] = '暂无有效 K 线'
     return item
 
@@ -196,6 +206,8 @@ def install(app, connect_db, path='/api/trade/market-analysis', synchronous=True
         primary = sample(body, body.period, 80)
         if not primary['bars']:
             raise HTTPException(503, '主周期' + primary['issue'] + '，请稍后重试')
+        if body.drawing_focus == 'strokes':
+            return adaptive_strokes(primary, lambda before, limit: sample(body, body.period, limit, before))
         frames = [primary] + [sample(body, p, 40) for p in higher if p in refs]
         context = {'symbol': body.symbol, 'primary': body.period, 'columns': COLUMNS,
                    'as_of': datetime.now(timezone.utc).isoformat(timespec='seconds'),

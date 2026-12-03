@@ -443,7 +443,8 @@ async def lifespan(app):
     # when an external identity proxy requires headers on incoming HTTP calls.
     from . import market_analysis
     def read_analysis_bars(params):
-        future = asyncio.run_coroutine_threadsafe(bars(**params), loop)
+        reader = older_bars if 'before' in params else bars
+        future = asyncio.run_coroutine_threadsafe(reader(**params), loop)
         try:
             return future.result(timeout=45)
         except TimeoutError:

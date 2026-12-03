@@ -11,7 +11,16 @@ type Focus = keyof typeof focusNames;
 type Line = {id:string;kind:'horizontal'|'trend'|'fib';points:DrawingPoint[];levels?:number[]};
 type Proposal = {id:string;label:string;evidence:string;lines:Line[];fibonacci?:Retracement};
 type Candle = [number,number,number,number,number];
-type Result = {proposals:Proposal[];trace:[number,number][];candles?:Candle[];stale:boolean;evaluated:number};
+const lookbackMessages = {
+  stable:'最近 6 笔的端点时间和价格在最后两次计算中一致。',
+  exhausted:'已查到可用历史的起点，尚未验证最近 6 笔一致。',
+  limit:'已达到 640 根的回看上限，尚未验证最近 6 笔一致。',
+  page_limit:'已达到本次历史翻页上限，尚未验证最近 6 笔一致。',
+  unavailable:'较早的行情暂时无法继续读取，仅展示已取得的数据。',
+  changed:'行情来源或复权口径发生变化，本次回看已停止。'
+};
+type Result = {proposals:Proposal[];trace:[number,number][];candles?:Candle[];stale:boolean;evaluated:number;
+  lookback?:{status:keyof typeof lookbackMessages;counts:number[]}};
 export type AnalysisDrawingBatch = {horizontal:HorizontalDrawing[];trends:TrendDrawing[];fibos:FibDrawing[]};
 const colors:Record<string,string> = {
   resistance:'#ef9474',support:'#4ac6a1',consolidation:'#72a8ed','volume-band':'#af94da','swing-strokes':'#e7b85d',
@@ -103,6 +112,9 @@ export default function AnalysisDrawings({chart,onApply}:{chart:AnalysisChart;on
     finally{pending.current=null;if(!controller.signal.aborted)setBusy(false)}
   }
   const checked=result?.proposals.filter(p=>selected.includes(p.id))||[];
+  const firstStrokeTime=result?.proposals.find(p=>p.id==='swing-strokes')?.lines[0]?.points[0].time;
+  const previewStart=result?.candles&&firstStrokeTime!==undefined
+    ? Math.max(0,Math.min(result.trace.length-80,result.trace.findIndex(([t])=>t===firstStrokeTime)-2)) : 0;
   return <div className="analysis-drawings">
     <div className="analysis-card">
     <fieldset className="analysis-choices" disabled={busy}><legend>画线类型</legend>{(Object.keys(focusNames) as Focus[]).map(k=>
@@ -116,7 +128,8 @@ export default function AnalysisDrawings({chart,onApply}:{chart:AnalysisChart;on
     </div>
     {error&&<p role="alert">{error}</p>}
     {result&&<section className="analysis-card" aria-label="画线预览"><h3>候选预览 <small>{result.trace.length} 根已完成 K 线{result.stale?' · 缓存未同步':''}</small></h3>
-      {!!result.proposals.length&&<><Preview trace={result.trace} candles={result.candles} proposals={checked}/>
+      {result.lookback&&<p>参与计算的已收盘 K 线：{result.lookback.counts.join(' → ')} 根。{lookbackMessages[result.lookback.status]}</p>}
+      {!!result.proposals.length&&<><Preview trace={result.trace.slice(previewStart)} candles={result.candles?.slice(previewStart)} proposals={checked}/>
         <ul className="analysis-proposals">{result.proposals.map(p=><li key={p.id}>
           <label><input type="checkbox" checked={selected.includes(p.id)} onChange={e=>{setSelected(e.target.checked?[...selected,p.id]:selected.filter(id=>id!==p.id));setNotice('')}}/>
             <strong>{p.label}</strong><span>{p.lines.length===1&&p.lines[0].kind==='horizontal'?price(p.lines[0].points[0].price):p.lines[0].kind==='horizontal'?p.lines.map(l=>l.points[0].price).sort((a,b)=>a-b).map(price).join(' – '):p.fibonacci?p.fibonacci.levels.length+' 档':p.lines.length+(p.id==='swing-strokes'?' 笔':' 段')}</span></label>

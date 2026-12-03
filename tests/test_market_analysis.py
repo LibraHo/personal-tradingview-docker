@@ -119,6 +119,30 @@ class MarketAnalysisTests(unittest.TestCase):
         self.assertEqual(frame['indicators']['SMA']['lines']['MA5'], [26,27,28])
         self.assertEqual(response.json()['indicators'], ['SMA'])
 
+    def test_stroke_request_prepends_history_to_the_original_snapshot(self):
+        def bar(i):
+            price = 100 + abs(i % 12 - 6)
+            return dict(time=i, open=price, close=price, high=price+1, low=price-1,
+                        volume=100, session='regular')
+        self.bars.return_value = {'bars':[bar(i) for i in range(101,181)], 'series_revision':'raw'}
+        pages = [
+            {'bars': [], 'next_before':100, 'has_more':True},
+            {'bars':[bar(i) for i in range(20,100)], 'next_before':20, 'has_more':True}
+        ]
+        for page in pages:
+            page['series_revision'] = 'raw'
+        with patch.object(market_analysis, 'read_analysis_bars', side_effect=pages) as older:
+            response = self.client.post(self.path, json={**self.chart,'drawing_focus':'strokes','adjustment':'none'})
+        response.raise_for_status()
+        result = response.json()
+        self.assertEqual(result['lookback'], {'status':'stable', 'counts':[79,159]})
+        self.assertEqual([row[0] for row in result['candles']], list(range(20,100))+list(range(101,180)))
+        self.assertEqual(len(result['proposals'][0]['lines']), 6)
+        self.bars.assert_called_once_with('US.AAPL','1m','extended',80,adjustment='none')
+        self.assertEqual([c.args[0] for c in older.call_args_list], [
+            dict(symbol='US.AAPL',period='1m',mode='extended',before=t,limit=80,adjustment='none')
+            for t in (101,100)])
+        self.agent.assert_not_called()
 
     def test_watch_draft_validates_model_and_uses_chart_scope(self):
         import json

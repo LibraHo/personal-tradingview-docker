@@ -1,7 +1,9 @@
 """Generate sample-backed chart geometry; the agent can select only candidate IDs."""
 import hashlib
 import json
+from itertools import accumulate
 from statistics import median
+from typing import NamedTuple
 
 from fastapi import HTTPException
 from .chart_patterns import chart_patterns
@@ -147,19 +149,143 @@ def swing_anchors(bars, turns):
     return [point(bars[i], col) for i,col in chain[-7:]]
 
 
-def stroke_candidates(bars, turns):
-    anchors = swing_anchors(bars, turns)
+class ChanBar(NamedTuple):
+    high: float
+    low: float
+    high_time: int
+    low_time: int
+
+
+def chan_bars(bars):
+    merged = []
+    direction = 0
+    for time, _, high, low, *_ in bars:
+        candle = ChanBar(high, low, time, time)
+        if merged:
+            last = merged[-1]
+            if high > last.high and low > last.low:
+                direction = 1
+            elif high < last.high and low < last.low:
+                direction = -1
+            else:
+                # At the left edge wait for a directional pair before merging.
+                if direction:
+                    use_high = direction * (high - last.high) > 0
+                    use_low = direction * (low - last.low) > 0
+                    candle = ChanBar(high if use_high else last.high, low if use_low else last.low,
+                                     time if use_high else last.high_time, time if use_low else last.low_time)
+                merged[-1] = candle
+                continue
+        merged.append(candle)
+    return merged
+
+
+def stroke_candidates(bars):
+    candles = chan_bars(bars)
+    # For each fractal, keep the longest valid chain ending there. For competing
+    # same-kind endpoints, total travel favors the more extreme price.
+    paths = []
+    for i in range(1, len(candles) - 1):
+        left, center, right = candles[i-1:i+2]
+        top = center.high > max(left.high, right.high) and center.low > max(left.low, right.low)
+        bottom = center.low < min(left.low, right.low) and center.high < min(left.high, right.high)
+        if not (top or bottom):
+            continue
+        anchor = ({'time': center.high_time, 'price': center.high} if top else
+                  {'time': center.low_time, 'price': center.low})
+        chain, travel = [anchor], 0
+        # Entry d covers [i-d, i]. Reuse the extrema for all candidate starts.
+        window = candles[:i+1]
+        highs = list(accumulate((c.high for c in reversed(window)), max))
+        lows = list(accumulate((c.low for c in reversed(window)), min))
+        for j, prev_top, previous, distance in paths:
+            if top == prev_top or i - j < 4:
+                continue
+            peak, trough = (center, candles[j]) if top else (candles[j], center)
+            if (peak.low <= trough.low or peak.high <= trough.high or
+                    peak.high < highs[i-j] or trough.low > lows[i-j]):
+                continue
+            candidate_distance = distance + peak.high - trough.low
+            if (len(previous) + 1, candidate_distance) > (len(chain), travel):
+                chain, travel = previous + [anchor], candidate_distance
+        paths.append((i, top, chain, travel))
+    if not paths:
+        return []
+    _, _, chain, _ = max(paths, key=lambda p: (len(p[2]), p[3], p[0]))
+    anchors = chain[-7:]
     if len(anchors) < 2:
         return []
-    return [{'id':'swing-strokes','label':'缠论参考笔（简化）',
-             'evidence':'相邻顶底分型至少相隔 4 根，连接交替高低点。仅作分型辅助，未做包含关系处理。',
+    return [{'id':'swing-strokes','label':'缠论参考笔',
+             'evidence':f'{len(bars)} 根已收盘 K 线经包含处理后为 {len(candles)} 根。'
+                        '相邻顶、底分型之间至少留一根独立 K 线。末笔端点可随新分型延伸。',
              'lines':[geometry('trend', a, b) for a,b in zip(anchors,anchors[1:])]}]
+
+
+def valid_bars(rows):
+    return [r for r in rows if r[0] > 0 and r[2] >= max(r[1],r[4]) >= r[3] > 0
+            and min(r[1],r[4]) >= r[3] and (r[5] is None or r[5] >= 0)]
 
 
 def confirmed_bars(frame):
     # The market service may still be updating its final candle.
-    return [r for r in frame['bars'][-80:-1] if r[0] > 0 and r[2] >= max(r[1],r[4]) >= r[3] > 0
-            and min(r[1],r[4]) >= r[3] and (r[5] is None or r[5] >= 0)]
+    return valid_bars(frame['bars'][-80:-1])
+
+
+def stroke_preview(bars, stale):
+    proposals = stroke_candidates(bars)
+    return {'proposals': proposals, 'evaluated': len(proposals), 'stale': stale,
+            'candles': [r[:5] for r in bars], 'trace': [[r[0], r[4]] for r in bars]}
+
+
+def adaptive_strokes(frame, read_older):
+    # Keep the initial snapshot intact, including which candle was still live.
+    rows = frame['bars']
+    bars = confirmed_bars(frame)
+    cursor = rows[0][0]
+    stale = frame['stale']
+    previous = None
+    counts = []
+    page_count = 0
+    more = True
+    status = 'limit'
+    for size in (80, 160, 320, 640):
+        target = size - 1
+        while len(bars) < target and more:
+            if page_count >= 12:
+                status, more = 'page_limit', False
+                break
+            page = read_older(cursor, target - len(bars))
+            page_count += 1
+            if page.get('issue'):
+                status, more = 'unavailable', False
+                break
+            if any(frame.get(k) != page.get(k) for k in ('series_revision','provider','adjustment')):
+                status, more = 'changed', False
+                break
+            older = {r[0]: r for r in valid_bars(page['bars']) if r[0] < cursor}
+            bars = [older[t] for t in sorted(older)][-(target-len(bars)):] + bars
+            stale = stale or page['stale']
+            next_cursor = page.get('next_before')
+            more = page.get('has_more', False)
+            if not more:
+                status = 'exhausted'
+            elif not isinstance(next_cursor, (int, float)) or not 0 < next_cursor < cursor:
+                status, more = 'unavailable', False
+            cursor = next_cursor
+
+        if counts and counts[-1] == len(bars):
+            break
+        result = stroke_preview(bars, stale)
+        counts.append(len(bars))
+        lines = result['proposals'][0]['lines'] if result['proposals'] else []
+        if len(bars) == target and len(lines) == 6 and lines == previous:
+            status = 'stable'
+            break
+        previous = lines
+        if not more:
+            break
+    result['lookback'] = {'status': status, 'counts': counts}
+    return result
 
 
 def retracement(bars, turns):
@@ -197,7 +323,6 @@ def pattern_proposals(bars):
 def drawing_proposals(context, focus, ask, extensions='auto'):
     frame = context['frames'][0]
     bars = confirmed_bars(frame)
-    turns = pivots(bars)
     if focus == 'levels':
         reference = next((r[4] for r in reversed(frame['bars']) if r[4] > 0), 0)
         context = {**context, 'reference_price':reference}
@@ -205,9 +330,9 @@ def drawing_proposals(context, focus, ask, extensions='auto'):
     elif focus == 'patterns':
         candidates = pattern_proposals(bars)
     elif focus == 'strokes':
-        candidates = stroke_candidates(bars, turns)
+        return stroke_preview(bars, frame['stale'])
     elif focus == 'fibonacci':
-        fib = retracement(bars, turns)
+        fib = retracement(bars, pivots(bars))
         candidates = [{'id': 'fibonacci', 'label': '斐波那契回撤',
                        'evidence': '取最近一段已确认的交替高低点，按波段终点向起点计算回撤。',
                        'fibonacci': fib, 'lines': [geometry('fib', *fib['points'])]}] if fib else []
@@ -223,7 +348,6 @@ def drawing_proposals(context, focus, ask, extensions='auto'):
         candidates = range_candidates(bars)
     selected = []
     if focus in ('fibonacci','patterns'):
-        # An explicit retracement request has precisely one mathematically defined grid.
         selected = candidates
     elif candidates:
         answer = ask(DRAW_PROMPT, {**context,'focus':FOCUS[focus],'candidates':candidates})
