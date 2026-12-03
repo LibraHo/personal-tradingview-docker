@@ -19,6 +19,29 @@ DEFAULTS = {
     'BBW': dict(period=20, stddev=2), 'BBP': dict(period=20, stddev=2), 'AROON': dict(period=25),
 }
 
+DEFAULTS['KDJ_CANDLE'] = DEFAULTS['KDJ']
+
+
+def kdj_candle_signals(ks, ds):
+    values = {'低位金叉': [], '高位死叉': [], '连续极值': []}
+    low_run = high_run = 0
+    for i, (k, d) in enumerate(zip(ks, ds)):
+        ready = k is not None and d is not None
+        low_run = low_run + 1 if ready and max(k, d) <= 25 else 0
+        high_run = high_run + 1 if ready and min(k, d) >= 75 else 0
+        golden = dead = False
+        if ready and i and ks[i-1] is not None and ds[i-1] is not None:
+            before, after = ks[i-1] - ds[i-1], k - d
+            if before <= 0 < after or before >= 0 > after:
+                fraction = before / (before - after)
+                height = ds[i-1] + fraction * (d - ds[i-1])
+                golden = after > 0 and height <= 25
+                dead = after < 0 and height >= 75
+        values['低位金叉'].append(1 if golden else None)
+        values['高位死叉'].append(1 if dead else None)
+        values['连续极值'].append(1 if not golden and not dead and max(low_run, high_run) >= 3 else None)
+    return values
+
 
 def parameters(name, inputs):
     if name not in DEFAULTS:
@@ -119,7 +142,7 @@ def calculate_advanced(bars, name, inputs):
     n = p.get('period')
     if name == 'EXPMA':
         return {f'EMA{length}': ema(c, length) for length in (p['fast'], p['slow'])}
-    if name == 'KDJ':
+    if name in ('KDJ', 'KDJ_CANDLE'):
         hi, lo = extreme(h, n, True), extreme(l, n, False)
         k = d = 50
         ks, ds, js = [], [], []
@@ -131,6 +154,8 @@ def calculate_advanced(bars, name, inputs):
             k += (raw-k)/p['smoothK']
             d += (k-d)/p['smoothD']
             ks.append(k); ds.append(d); js.append(3*k-2*d)
+        if name == 'KDJ_CANDLE':
+            return kdj_candle_signals(ks, ds)
         return dict(k=ks, d=ds, j=js)
     if name == 'MFI':
         tp = [(b['high']+b['low']+b['close'])/3 for b in bars]

@@ -430,6 +430,23 @@ const barTimes=useMemo(()=>filtered.map(b=>b.time),[filtered]);
     values=Object.fromEntries(Object.entries(result.values).map(([name,row])=>[name,filtered.map(bar=>{const i=times.get(bar.time);return i===undefined?null:row[i]??null})]));
    }else values=ind.name===resonanceName&&resonanceValues?resonanceValues:compute(filtered,ind.name,ind.params);
   }catch(e){indicatorIssue+=[indicatorIssue?'；':'',ind.title||ind.name,'：',e instanceof Error?e.message:String(e)].join('');continue}const overlay=indicatorPane(ind)==='main';const target=overlay?0:pane++;const effectiveColors=ind.name==='VOLUME'?volumePalette(appearance,ind.colors):ind.colors;
+   if(ind.name==='KDJ_CANDLE'){
+    const overlay=chart.addSeries(CandlestickSeries,{
+     lastValueVisible:false,priceLineVisible:false,wickVisible:appearance.showWicks,
+     autoscaleInfoProvider:()=>null,
+    },target);
+    const palette=Object.entries(values).map(([label,signals])=>({
+     signals,color:selectedColor(ind.colors,label,indicatorDefaultColor(ind.name,label)),
+    }));
+    overlay.setData(filtered.flatMap((bar,i)=>{
+     const hit=palette.find(row=>row.signals[i]===1);
+     if(!hit)return [];
+     const {color}=hit;
+     return [{time:toTime(bar.time),open:bar.open,high:bar.high,low:bar.low,close:bar.close,color,wickColor:color,borderColor:color}];
+    }));
+    series.push(overlay);
+    continue;
+   }
    if(drawTdx(chart,filtered,ind,values,target,series,signalMarkers,tdxCleanup))continue;
    if(ind.name==='MSIGM8'){const primitive=msigm8Overlay(filtered,values,ind.colors);candle.attachPrimitive(primitive);msigPrimitives.push(primitive);continue}
    if(ind.name==='NINE'){
@@ -477,7 +494,7 @@ const barTimes=useMemo(()=>filtered.map(b=>b.time),[filtered]);
   if(data.length&&fittedKey.current!==key){historyInteraction.current=false;if(entry)entry.suppressSyncUntil=performance.now()+350;resetChartViewport(chart,data.length);fittedKey.current=key}
   if(pendingHistoryJump.current){historyInteraction.current=false;if(entry)entry.suppressSyncUntil=performance.now()+350;resetPriceScales(chart);const jump=pendingHistoryJump.current;pendingHistoryJump.current=null;chart.timeScale().setVisibleRange({from:toTime(jump.from),to:toTime(jump.to)})}
   return()=>{if(chartRef.current!==chart)return;volumeSeries.current=[];signalPlugin?.detach();for(const plugin of macdMarkers)plugin.detach();for(const cleanup of tdxCleanup)cleanup();for(const primitive of msigPrimitives)candle.detachPrimitive(primitive);for(const primitive of levelPrimitives)candle.detachPrimitive(primitive);for(const {series,primitive} of sixPrimitives)series.detachPrimitive(primitive);for(const {series,primitive} of sessionPrimitives)series.detachPrimitive(primitive);for(const primitive of primitives)candle.detachPrimitive(primitive);trendVisuals.current.clear();for(const line of lines)candle.removePriceLine(line);for(const s of series)chart.removeSeries(s)}
- },[filtered,activeIndicators,pythonResults,drawings,trends,fibos,drawingsHidden,selectedDrawing,key,loadedKey,resonanceName,resonanceValues,theme]);
+ },[filtered,activeIndicators,pythonResults,drawings,trends,fibos,drawingsHidden,selectedDrawing,key,loadedKey,resonanceName,resonanceValues,theme,appearance.showWicks]);
  useEffect(()=>{
   const chart=chartRef.current,candle=candleRef.current;if(!chart||!candle||loadedKey!==key||!openingEnabled)return;
   const primitives:ReturnType<typeof openingRangeLines>[]=[];let issue='';

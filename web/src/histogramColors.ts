@@ -1,8 +1,11 @@
+import {kdjSignalColors} from './kdjCandleSignals';
+
 /** Signed MACD histogram: light colours indicate shrinking magnitude. */
 export function selectedColor(colors:Record<string,string>|undefined,key:string,fallback:string):string {
  const value=colors?.[key];return value&&/^#[0-9a-f]{6}$/i.test(value)?value:fallback;
 }
 export function indicatorDefaultColor(name:string,label:string,index=0):string {
+ if(name==='KDJ_CANDLE' && Object.hasOwn(kdjSignalColors,label))return kdjSignalColors[label as keyof typeof kdjSignalColors];
  if(name==='NINE')return label==='上涨计数'?'#26a69a':'#ef5350';
  if(name==='ORB5')return label==='high'?'#ffc86d':'#74a9ff';
  const colors=['#74a9ff','#ffc86d','#9e89fa','#65d6bb','#f58291','#d3dce9'];
