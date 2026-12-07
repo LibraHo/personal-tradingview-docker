@@ -48,6 +48,7 @@ import {sixPulsePanel} from './sixpulsePanel';
 import {sixPulseLevelsOverlay} from './sixpulseLevelsOverlay';
 import IndicatorParameters,{indicatorLabels,indicatorDefaults} from './IndicatorParameters';
 import {visibleExtremeLabels} from './VisibleExtremes';
+import {adhesionBackground,adhesionDefaults,kdjAdhesion} from './kdjAdhesion';
 import {sessionBackground} from './SessionBackground';
 import {macdHistogramColor,volumeColor,selectedColor,indicatorDefaultColor} from './histogramColors';
 import IndicatorAppearance from './IndicatorAppearance';
@@ -475,6 +476,24 @@ const barTimes=useMemo(()=>filtered.map(b=>b.time),[filtered]);
    const showStructure=macdParams!=null&&macdParams.structureHints!==false;
    const plotted=showStructure?{...values,hist:values.hist.map(v=>v===null?null:v*2)}:values;
    Object.entries(plotted).forEach(([label,arr],idx)=>{if((ind.name==='ATR'&&label.startsWith('stop_'))||(ind.name==='SUPERTREND'&&label==='direction'))return;const isHist=label==='hist'||label==='volume';const s=chart.addSeries(isHist?HistogramSeries:LineSeries,{color:selectedColor(ind.colors,label,indicatorDefaultColor(ind.name,label,idx)),lineWidth:2,...(ind.name==='SAR'?{lineVisible:false,pointMarkersVisible:true,pointMarkersRadius:2}:{}),priceFormat:['VOLUME','OBV','ADL','PVT','CHO'].includes(ind.name)?{type:'volume'}:{type:'price',precision:3,minMove:0.001},lastValueVisible:idx===0,priceLineVisible:false,title:showStructure?`${ind.title||'定量结构'} ${({macd:'DIF',signal:'DEA',hist:'MACD'} as Record<string,string>)[label]||label}`:ind.title?`${ind.title} ${label}`:/^(EMA|MA)[0-9]+$/.test(label)?label:label==='main'&&['EMA','SMA','WMA','VWMA'].includes(ind.name)?`${ind.name==='SMA'?'MA':ind.name}${JSON.parse(ind.params).period||(['WMA','VWMA'].includes(ind.name)?20:14)}`:`${ind.name} ${label}`},target);if(ind.name==='VOLUME'&&label==='volume')volumeSeries.current.push({series:s,colors:ind.colors});if(target>0&&idx===0&&isUS&&mode!=='regular'&&!isLongPeriod(tile.period)){const primitive=sessionBackground(filtered);s.attachPrimitive(primitive);sessionPrimitives.push({series:s,primitive})}s.setData(arr.flatMap((value,i)=>value===null||!Number.isFinite(value)?[]:[{time:toTime(filtered[i].time),value,...(['MACD','PPO'].includes(ind.name)&&label==='hist'?{color:macdHistogramColor(value,arr[i-1],ind.colors)}:ind.name==='SUPERTREND'?{color:selectedColor(ind.colors,values.direction[i]===1?'up':'down',values.direction[i]===1?'#26a69a':'#ef5350')}:ind.name==='AO'?{color:selectedColor(ind.colors,value>=(arr[i-1]??value)?'rising':'falling',value>=(arr[i-1]??value)?'#26a69a':'#ef5350')}:ind.name==='VOLUME'&&label==='volume'?{color:volumeColor(filtered[i].open,filtered[i].close,effectiveColors)}:{})}]));
+    if(ind.name==='KDJ'&&label==='k'&&target>0){
+     const params=JSON.parse(ind.params||'{}');
+     if(params.showAdhesion!==false){
+      const segments=kdjAdhesion(values,params.adhesionSpread??adhesionDefaults.spread,params.adhesionBars??adhesionDefaults.bars);
+      if(segments.length){
+       const primitive=adhesionBackground(segments,filtered);
+       s.attachPrimitive(primitive);
+       sessionPrimitives.push({series:s,primitive});
+       const markers=segments.map(({first,side}):SeriesMarker<Time>=>{
+        const high=side==='high';
+        const text=high?'高位粘合':'低位粘合';
+        return {time:toTime(filtered[first].time),position:high?'aboveBar':'belowBar',shape:'circle',size:0.5,
+         color:high?(theme==='light'?'#85540a':'#e7b569'):(theme==='light'?'#216599':'#87c1ef'),text};
+       });
+       macdMarkers.push(chartSignalMarkers(chart,s,markers));
+      }
+     }
+    }
     if(macdParams&&label==='macd'&&(showStructure||macdParams.divergences!==false)){
      const events=[...(showStructure?macdStructure(filtered,values.macd,values.hist):[]),...(macdParams.divergences!==false?macdDivergences(filtered,values.macd):[])].sort((a,b)=>a.index-b.index);
      const light=theme==='light';

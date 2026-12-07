@@ -1,3 +1,4 @@
+import {adhesionDefaults} from './kdjAdhesion';
 import {signalSettings} from './sixpulseSignals';
 import {tdxCatalog} from './tdxIndicators';
 type Field={key:string;label:string;value:number;step?:number;max?:number;min?:number};
@@ -34,6 +35,11 @@ export const advancedCatalog:Record<string,Entry>={
 advancedCatalog.KDJ_CANDLE = {
  ...advancedCatalog.KDJ, label:'KDJ · 主图信号染色', pane:'main',
  description:'K 上穿 D 且交点 ≤ 25 时，当根 K 线标紫红色。K 下穿 D 且交点 ≥ 75 时标亮绿色。交点按前后两根的 K、D 值线性插值。两线同时 ≤ 25 或同时 ≥ 75 连续满三根，从第三根起标黄色。交叉色优先，未收线时颜色可随行情变化。',
+};
+advancedCatalog.KDJ = {
+ ...advancedCatalog.KDJ,
+ description:advancedCatalog.KDJ.description+' 副图同时检查三线间距（最高值减最低值）。K、D 同在高位（≥75）或低位（≤25），且间距连续达标时，在确认当根标注粘合，底色延续到最后一根符合条件的收线。下一根出现后确认前一根。',
+ fields:[...advancedCatalog.KDJ.fields,{key:'adhesionSpread',label:'粘合最大间距',value:adhesionDefaults.spread,step:0.1,max:100},length(adhesionDefaults.bars,'adhesionBars','粘合连续根数')],
 };
 advancedCatalog.SIXPULSE_SIGNAL={...advancedCatalog.SIXPULSE,label:'六脉神剑 · 主图上下车',pane:'main',description:'独立设置本指标的各项周期。红色代表满足该项条件，不是 K 线涨跌色。已确认信号仍会受历史补齐或行情校正影响。'};
 Object.assign(advancedCatalog,Object.fromEntries(Object.entries(tdxCatalog).map(([name,item])=>[name,{label:item.label,pane:item.pane,description:item.description,fields:[]}])));
