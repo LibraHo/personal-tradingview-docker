@@ -1,7 +1,7 @@
 import {nineTurnLabels} from './nineTurn';
 import {chartSignalMarkers} from './chartSignalMarkers';
 import {patternNames,isPattern,multi,anchorHint,patternSegments,type Pattern} from './patternTools';
-import {macdDivergences,macdStructure} from './macdStructure';
+import {macdDivergences,macdNearCross,macdStructure} from './macdStructure';
 import IndicatorLibrary from './IndicatorLibrary';
 import {drawTdx,resonanceColors} from './tdxChart';
 import {tdxCatalog,tdxAvailable,isChiefResonance} from './tdxIndicators';
@@ -494,13 +494,13 @@ const barTimes=useMemo(()=>filtered.map(b=>b.time),[filtered]);
       }
      }
     }
-    if(macdParams&&label==='macd'&&(showStructure||macdParams.divergences!==false)){
-     const events=[...(showStructure?macdStructure(filtered,values.macd,values.hist):[]),...(macdParams.divergences!==false?macdDivergences(filtered,values.macd):[])].sort((a,b)=>a.index-b.index);
+    if(macdParams&&label==='macd'&&(showStructure||macdParams.divergences!==false||macdParams.nearCross!==false)){
+     const events=[...(macdParams.nearCross!==false?macdNearCross(values.hist):[]),...(showStructure?macdStructure(filtered,values.macd,values.hist):[]),...(macdParams.divergences!==false?macdDivergences(filtered,values.macd):[])].sort((a,b)=>a.index-b.index);
      const light=theme==='light';
-     const colors={divergence:light?'#2555a5':'#96bdff',dull:light?'#806100':'#f0cb60',formed:light?'#9b287d':'#f698dd',cleared:light?'#16705a':'#67d6a2'};
+     const colors={nearCross:light?'#466a98':'#a5cfff',divergence:light?'#2555a5':'#96bdff',dull:light?'#806100':'#f0cb60',formed:light?'#9b287d':'#f698dd',cleared:light?'#16705a':'#67d6a2'};
      const markers=events.map(({index:i,side,state}):SeriesMarker<Time>=>({
       time:toTime(filtered[i].time),position:side==='top'?'aboveBar':'belowBar',shape:'circle',size:.55,
-      color:colors[state],text:macdParams.structureLabels===false?undefined:(side==='top'?'顶':'底')+({dull:'钝化',formed:'结构形成',cleared:'钝化消失',divergence:'背离'})[state],
+      color:colors[state],text:macdParams.structureLabels===false?undefined:state==='nearCross'?(side==='bottom'?'死叉不死':'金叉不金'):(side==='top'?'顶':'底')+({dull:'钝化',formed:'结构形成',cleared:'钝化消失',divergence:'背离'})[state],
      }));
      macdMarkers.push(chartSignalMarkers(chart,s,markers));
     }

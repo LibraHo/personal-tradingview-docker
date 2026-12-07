@@ -4,6 +4,35 @@ export type MacdStructureEvent = {
  state:'dull'|'formed'|'cleared';
 };
 type Side = MacdStructureEvent['side'];
+
+type NearCrossEvent = {index:number; side:Side; state:'nearCross'};
+
+/** A near cross returns to the original side. A touch is allowed; a change of sign starts a new leg. */
+export function macdNearCross(hist:readonly (number|null)[]):NearCrossEvent[] {
+ const events:NearCrossEvent[]=[];
+ let side=0, previous=0, peak=0;
+ // A new bar confirms the preceding close. Never use the forming bar for a signal.
+ for(let i=0;i+1<hist.length;i++){
+  const value=hist[i];
+  if(value===null||!Number.isFinite(value)){side=0;continue}
+  const sign=Math.sign(value), gap=Math.abs(value);
+  if(!side||(sign!==0&&sign!==side)){
+   side=sign;
+   previous=peak=gap;
+   continue;
+  }
+  if(gap>previous){
+   if(peak>0&&previous<=peak*0.30){
+    events.push({index:i,side:side>0?'bottom':'top',state:'nearCross'});
+   }
+   // Each new contraction is measured from its own preceding local peak.
+   peak=gap;
+  }
+  previous=gap;
+ }
+ return events;
+}
+
 // Bottoms use negated values so both sides can compare peaks in the same direction.
 type Peak = {price:number; dif:number};
 type Wave = Peak & {side:Side; bars:number; formed:boolean};
