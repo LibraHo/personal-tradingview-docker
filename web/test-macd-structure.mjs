@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import {loadTS} from './test-load-ts.mjs';
-const {macdStructure}=await loadTS('macdStructure');
+const {macdStructure,macdCross}=await loadTS('macdStructure');
 
 function check(prices,dif,hist,expected){
  for(const side of ['top','bottom']){
@@ -30,8 +30,19 @@ check([...prices,130,126,129,132],[...dif,15,14,16,19],[...hist,1,1,1,1],
 check([90,125,128,100,95,112,118,97,100,129,130,133,134],
  [-1,25,30,-4,-3,15,18,-1,-1,15,16,19,17],
  [-1,1,1,-1,-1,1,1,-1,-1,1,1,1,1],[[10,'dull'],[12,'formed']]);
+// Clearing an older price extreme while staying inside the adjacent wave is not a breakout.
+check([90,125,128,100,95,135,138,97,100,129,130,138],
+ [-1,25,30,-4,-3,32,34,-1,-1,15,16,19],
+ [-1,1,1,-1,-1,1,1,-1,-1,1,1,1],[]);
 // In the author's precision example 106 to 102 is flat. A change to 99 is a turn.
 check([...prices,126],[-1,115,120,-3,-4,105,106,102,99],[...hist,1],[[6,'dull'],[8,'formed']]);
+// A first opposite histogram with flat rounded DIF expires the old candidate.
+// It must not confirm a structure several bars into another wave.
+check([...prices,124],[-1,115,120,-3,-4,105,106,102,99],[...hist.slice(0,-1),-1,-2],
+ [[6,'dull'],[7,'cleared']]);
+// A real turn on the crossover bar still confirms the outgoing structure.
+check(prices,dif,[...hist.slice(0,-1),-1],[[6,'dull'],[7,'formed']]);
+assert.deepEqual([-2,0,1,2,-1].map((_,i)=>macdCross([-2,0,1,2,-1],i)),['','','金叉','','死叉']);
 console.log('PASS mirrored peaks, one- and two-wave references, repeated episodes, minimum bars, precision, gaps and prefix stability.');
 
 const {macdDivergences}=await loadTS('macdStructure');

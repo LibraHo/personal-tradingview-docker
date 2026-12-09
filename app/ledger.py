@@ -610,7 +610,7 @@ def ingest_broker(connect_db, account, as_of, rows, fills, *, provider):
     return {**counts, 'positions': positions, 'status': 'ok'}
 
 
-def get_book(db, market, symbol=None, limit=None, offset=0):
+def get_book(db, market, symbol=None, limit=None, offset=0, kind=None):
     where, params = 'market=?', [market]
     if symbol:
         validate_symbol(symbol, market)
@@ -619,6 +619,9 @@ def get_book(db, market, symbol=None, limit=None, offset=0):
     page, page_args = (' LIMIT ? OFFSET ?', [limit + 1, offset]) if limit is not None else ('', [])
     plans = db.execute(f'SELECT id,MAX(effective) last FROM ledger_plans WHERE {where} GROUP BY id ORDER BY last DESC,id' + page,
                        [*params, *page_args]).fetchall()
+    if kind:
+        where += " AND json_extract(value,'$.kind')=?"
+        params.append(kind)
     fills = db.execute(f'SELECT value FROM ledger_fills WHERE {where} AND alias_of IS NULL ORDER BY at DESC,id' + page,
                        [*params, *page_args]).fetchall()
     positions = [json.loads(r[0]) for r in db.execute(
@@ -808,9 +811,10 @@ def install(app, agent, connect_db):
     install_autofill(route, connect_db)
 
     @route('book', 'GET', '按标的查询交易计划、成交及持仓')
-    def book(market: Market, symbol: str | None = None, limit: int = Query(200, ge=1, le=1000), offset: int = Query(0, ge=0)):
+    def book(market: Market, symbol: str | None = None, limit: int = Query(200, ge=1, le=1000), offset: int = Query(0, ge=0),
+             kind: Literal['stock', 'option'] | None = None):
         with transaction(connect_db) as db:
-            return get_book(db, market, symbol, limit, offset)
+            return get_book(db, market, symbol, limit, offset, kind)
 
     @route('plans', 'POST', '创建事前交易计划')
     def create_plan(market: Market, body: NewPlan):

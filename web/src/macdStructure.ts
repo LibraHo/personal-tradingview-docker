@@ -33,6 +33,12 @@ export function macdNearCross(hist:readonly (number|null)[]):NearCrossEvent[] {
  return events;
 }
 
+
+export function macdCross(hist:readonly (number|null)[],index:number){
+ const before=hist[index-1],now=hist[index];
+ if(before==null||now==null)return '';
+ return before<=0&&now>0?'金叉':before>=0&&now<0?'死叉':'';
+}
 // Bottoms use negated values so both sides can compare peaks in the same direction.
 type Peak = {price:number; dif:number};
 type Wave = Peak & {side:Side; bars:number; formed:boolean};
@@ -77,7 +83,9 @@ export function macdStructure(bars:readonly {close:number}[],dif:readonly (numbe
   const wasPending=pending[side]!==undefined;
   if(wave.bars>=2&&(!wave.formed||resumed)){
    for(const ref of references[side]){
-    if(price>ref.price&&wave.dif<=ref.dif){
+    // References are newest first. A two-wave breakout must also clear the nearer price.
+    if(price<=ref.price)break;
+    if(wave.dif<=ref.dif){
      pending[side]=Math.max(pending[side]??-Infinity,ref.dif);
     }
    }
@@ -97,6 +105,13 @@ export function macdStructure(bars:readonly {close:number}[],dif:readonly (numbe
    events.push({index:i,side:direction,state:cleared?'cleared':'formed'});
    if(direction===side)wave.formed=!cleared;
    delete pending[direction];
+  }
+  // The outgoing wave can still confirm on the crossover bar. A rounded
+  // DIF that stays flat there must not carry a candidate into a later wave.
+  const outgoing=side==='top'?'bottom':'top';
+  if(pending[outgoing]!==undefined){
+   events.push({index:i,side:outgoing,state:'cleared'});
+   delete pending[outgoing];
   }
   previousDif=value;
  }

@@ -26,7 +26,11 @@ def close_time(stamp, symbol, period, days, label='start'):
     kind = days.get(str(day))
     if kind not in ('WHOLE', 'MORNING', 'AFTERNOON'):
         raise ValueError('交易日历缺失或非交易日：'+str(day))
-    end = datetime.combine(day, datetime.min.time(), dt.tzinfo).replace(hour=(13 if kind == 'MORNING' else 16) if us else 15)
+    end = datetime.combine(day, datetime.min.time(), dt.tzinfo)
+    if us:
+        end = end.replace(hour=13 if kind=='MORNING' else 16)
+    else:
+        end = end.replace(hour=11,minute=30) if kind=='MORNING' else end.replace(hour=15)
     if period in ('1d', '1w', '1mo') or (not us and period == '240m'):
         return end.timestamp()
     if label == 'end':
@@ -78,7 +82,8 @@ def latest_intraday_close(symbol, period, days, now=None):
     dt=datetime.fromtimestamp(now,ZoneInfo('America/New_York' if us else 'Asia/Shanghai'))
     if str(dt.date()) not in days:return None
     opening=dt.replace(hour=9,minute=30,second=0,microsecond=0)
-    end=dt.replace(hour=(13 if days[str(dt.date())]=='MORNING' else 16) if us else 15,minute=0,second=0,microsecond=0)
+    end=datetime.fromtimestamp(close_time(now,symbol,'1d',days),dt.tzinfo)
+    if dt>=end:return end.timestamp()
     cutoff=min(dt,end)
     if not us:
         if dt.hour>=13:opening=opening.replace(hour=13,minute=0)

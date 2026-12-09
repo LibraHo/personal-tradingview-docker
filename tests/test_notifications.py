@@ -9,6 +9,12 @@ from unittest.mock import patch
 
 
 class NotificationTests(unittest.TestCase):
+    def test_delayed_signal_identifies_historical_notification(self):
+        from app.notifications import format_event
+        event={'symbol':'SZ.159869','confirmation':'confirmed','delivery_kind':'delayed'}
+        self.assertIn('历史补发',format_event(event)['title'])
+        self.assertNotIn('历史补发',format_event({**event,'delivery_kind':'realtime'})['title'])
+
     def setUp(self):
         from app.notifications import Notifications
         self.tmp = tempfile.TemporaryDirectory()
@@ -32,6 +38,25 @@ class NotificationTests(unittest.TestCase):
     def tearDown(self):
         self.tmp.cleanup()
 
+    def test_start_notice_uses_beijing_for_market_hours_fixed_weekdays_and_expiry(self):
+        from datetime import datetime
+        from zoneinfo import ZoneInfo
+        from app.notifications import start_message
+        bj=ZoneInfo('Asia/Shanghai')
+        def stamp(date): return datetime.fromisoformat(date).replace(tzinfo=bj).timestamp()
+        monitor={'name':'QQQ','plan':{'periods':['60m'],'scope':{'market':'US'}},'interval_seconds':300,
+                 'schedule':{'times':['16:00'],'weekdays':[4],'timezone':'America/New_York'},
+                 'validity':{'mode':'until','expires_at':stamp('2026-12-10T18:00')}}
+        for day,window,slot in [('2026-07-15','21:30–次日 04:00','周六 04:00'),
+                                ('2026-12-03','22:30–次日 05:00','周六 05:00')]:
+            text=start_message({**monitor,'activated_at':stamp(day)})['body']
+            for expected in (window,slot,'2026-12-10 18:00（北京时间）'):
+                self.assertIn(expected,text)
+        monitor.update(session_windows={'US':[{'start':'23:00','end':'01:30','timezone':'Asia/Shanghai'}]},
+                       validity={'mode':'once'},schedule=None)
+        self.assertIn('23:00–次日 01:30',start_message(monitor)['body'])
+        self.assertIn('一次性',start_message(monitor)['body'])
+
     def channel(self, **changes):
         return self.service.save({'name':'我的微信','url':'https://notify.example.test/send', 'headers':{'Authorization':'Bearer test-token'},
             'format':'form','title_field':'title','body_field':'desp','success_field':'code','success_value':'0',
@@ -42,6 +67,19 @@ class NotificationTests(unittest.TestCase):
                  'period':'1d','time':1700000000,'confirmation':confirmation,'detected_at':1700000001}
         with self.db() as db:
             db.execute('INSERT INTO scan_events(event_id,monitor_id,payload) VALUES(?,?,?)', (ident,monitor,json.dumps(event)))
+
+    def test_queued_alert_uses_current_external_gateway(self):
+        import os
+        self.channel()
+        self.event()
+        self.service.collect()
+        with self.db() as db:
+            db.execute('UPDATE notification_outbox SET message=?',(json.dumps({'title':'old','body':'https://192.168.1.5:8443/chart'}),))
+        with patch.dict(os.environ, {'PUBLIC_TRADING_URL':'https://market.example.test:10443'}), patch('app.notifications.send_webhook') as send:
+            self.service.deliver_one()
+        body = send.call_args.args[1]['body']
+        self.assertIn('https://market.example.test:10443/chart?symbol=US.AAPL&period=1d',body)
+        self.assertNotIn('192.168',body)
 
     def test_future_events_only_and_restart_deduplicates(self):
         self.event('old')
@@ -91,6 +129,18 @@ class NotificationTests(unittest.TestCase):
         self.assertEqual(record['status'], 'unknown')
         self.assertNotIn('notify.example.test', json.dumps(record))
 
+    def test_adding_stock_watches_keeps_queued_and_uncollected_signals_for_existing_monitor(self):
+        channel=self.channel()
+        self.event('queued')
+        self.service.collect()
+        self.event('awaiting_collection')
+        self.event('before_subscription',monitor='new_stock_watch')
+        self.service.save({**channel,'all_monitors':True},channel['id'])
+        self.event('after_subscription',monitor='new_stock_watch')
+        self.service.collect()
+        self.assertEqual({row['event_id']:row['status'] for row in self.service.records()},
+                         {key:'pending' for key in ['queued','awaiting_collection','after_subscription']})
+
     def test_disable_cancels_pending_and_keeps_secret_when_omitted(self):
         c = self.channel()
         self.event()
@@ -128,6 +178,43 @@ class NotificationTests(unittest.TestCase):
         with patch('urllib.request.OpenerDirector.open', return_value=io.BytesIO(b'{"code":0}')):
             self.service.deliver_one()
         self.assertEqual(next(r for r in self.service.records() if r['channel_id']==second['id'])['status'], 'accepted')
+
+    def test_monitor_routing_cutover_pending_cancellation_and_retries(self):
+        from app.notifications import set_monitor_routes, Rejected
+        one=self.channel()
+        two=self.channel(name='archive',monitor_ids=[])
+        def choose(ids):
+            with self.db() as db:
+                db.execute('BEGIN IMMEDIATE')
+                set_monitor_routes(db,'m1',ids)
+        self.event('old-close')
+        self.event('old-live','preview')
+        choose([one['id'],two['id']])
+        self.event('new-live','preview')
+        self.service.collect()
+        got={(r['channel_id'],r['event_id']) for r in self.service.records()}
+        self.assertEqual(got,{(one['id'],'old-close'),(one['id'],'new-live'),(two['id'],'new-live')})
+        choose([two['id']])
+        self.assertTrue(all(r['status']=='cancelled' for r in self.service.records() if r['channel_id']==one['id']))
+        def change_during_send(*args):
+            choose([])
+            choose([two['id']])
+            raise Rejected('rejected')
+        with patch('app.notifications.send_webhook',side_effect=change_during_send):
+            self.service.deliver_one()
+        self.assertTrue(all(r['status']=='cancelled' for r in self.service.records()))
+        self.event('next','preview')
+        self.service.collect()
+        with patch('app.notifications.send_webhook',side_effect=Rejected('retry')):
+            with self.db() as db:db.execute('UPDATE notification_channels SET last_attempt=0')
+            self.service.deliver_one()
+        self.service.init(recover=True)
+        self.assertEqual(self.service.records()[0]['status'],'retry')
+        self.assertEqual(self.service.records()[0]['event_id'],'next')
+        choose([])
+        self.event('silent')
+        self.service.collect()
+        self.assertTrue(all(r['status']=='cancelled' for r in self.service.records()))
 
     def test_subscription_edits_during_delivery_do_not_retry_the_old_signal(self):
         from app.notifications import Rejected

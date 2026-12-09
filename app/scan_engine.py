@@ -51,9 +51,68 @@ def validate_plan(p):
     return p
 
 
+class HistoryShortage(ValueError):
+    def __init__(self, period, needed, available):
+        self.period, self.needed, self.available = period, needed, available
+        super().__init__(f'{period} 指标历史不足：至少需要 {needed} 根，当前可用 {available} 根')
+
+
+def graph_history():
+    lengths = {}
+    for key, op, args in TDX_SPEC['nodes']:
+        count = max((lengths.get(a, 1) for a in args if isinstance(a, str)), default=1)
+        if op in ('ma','sum','hhv','llv'):
+            count += int(args[1])-1
+        elif op in ('ref','filter'):
+            count += int(args[1])
+        elif op == 'cross':
+            count += 1
+        elif op == 'session_volume_ratio':
+            count += int(args[1])*max(1,len(args)-2)
+        lengths[key] = count
+    return lengths
+
+
+GRAPH_HISTORY = graph_history()
+DEFAULT_PERIODS = {'SMA':20,'EMA':20,'RSI':14,'BOLL':20,'VOLUME':20,'DMI':14,'ATR':14}
+
+
+def operand_history(o):
+    from .sixpulse import DEFAULTS as six_defaults
+    name, line, params = o['name'], o.get('line'), o.get('params',{})
+    n = int(params.get('period',DEFAULT_PERIODS.get(name,1)))
+    if name in TDX_SPEC['indicators']:
+        count = GRAPH_HISTORY.get(TDX_SPEC['indicators'][name]['outputs'][line],1)
+    elif name in ('MACD','PPO'):
+        count = int(max(params.get('fast',12),params.get('slow',26)) + params.get('signal',9))
+    elif name == 'TRIX':
+        count = int(params.get('period',15))*3-1 + (int(params.get('signal',9))-1 if line=='signal' else 0)
+    elif name == 'SIXPULSE':
+        p={**six_defaults,**params}
+        lines={'MACD':p['slow']+p['signal'],'KDJ':p['kdjPeriod'],'RSI':p['rsiSlow']+1,
+               'LWR':p['lwrPeriod'],'BBI':max(p[f'bbi{i}'] for i in range(1,5)),
+               'MTM':p['mtmSlow']+p['mtmSlowSmooth']}
+        count=int(lines.get(line,max(lines.values())))
+    elif name == 'KC':
+        count=int(max(params.get('period',20),params.get('atrPeriod',10) if line!='mid' else 1))
+    elif name in ('KDJ','MFI','AROON','VORTEX'):
+        count=int(params.get('period',{'KDJ':9,'MFI':14,'AROON':25,'VORTEX':14}[name])) + int(name in ('VORTEX','AROON','MFI'))
+    elif name == 'AO':
+        count=int(params.get('slow',34))
+    else:
+        count=n*2 if name=='DMI' else n
+    return count + o.get('offset',0)
+
+
+def rule_history(rule):
+    span = rule.get('window',1) if rule.get('temporal') in ('all','any','count') else 1
+    prior = int(rule['op'] not in ('gt','gte','lt','lte','eq'))
+    return max(operand_history(rule[side]) for side in ('left','right')) + prior + span-1
+
+
 def series(bars, o):
     name, line = o['name'], o.get('line')
-    defaults={'SMA':20,'EMA':20,'RSI':14,'BOLL':20,'VOLUME':20,'DMI':14,'ATR':14}
+    defaults=DEFAULT_PERIODS
     params={**({'period':defaults[name]} if name in defaults else {}),**o.get('params',{})}
     if name == 'PRICE' and line == 'volume':
         check_inputs(bars, name, ['volume'])
@@ -113,26 +172,31 @@ def temporal_check(states,j,r):
 
 
 
-def evaluate(data, plan, period, history_limit=None):
+def evaluate(data, plan, period, history_limit=None, *, strict=False, since=None):
     """Evaluate each decision using only candles available at that instant."""
     validate_plan(plan)
     live = plan.get('live',True)
     base = data[period]
     decisions = [i for i,b in enumerate(base) if live or b['confirmed']]
+    lookback=plan.get('lookback',1)
+    if strict and len(decisions)<lookback:
+        raise HistoryShortage(period,lookback,len(decisions))
     if not decisions: raise ValueError('无已完成 K 线')
+    strict_index=decisions[-min(len(decisions),lookback)]
     sources = []
     for rule in plan['rules']:
         rp = rule.get('period') or period
         rows = data[rp]
         a,b=series(rows,rule['left']),series(rows,rule['right'])
-        sources.append((rule,rp,rows,a,b,[b['close_time'] for b in rows],[compare(a,b,rule['op'],j) for j in range(len(rows))],[row.get('open_time', row['time']) for row in rows]))
+        sources.append((rule,rule_history(rule),rp,rows,a,b,[b['close_time'] for b in rows],[compare(a,b,rule['op'],j) for j in range(len(rows))],[row.get('open_time', row['time']) for row in rows]))
     results=[]
     for idx in decisions[-(history_limit or plan.get('lookback',1)):]:
         decision = base[idx]['close_time']
         preview = live and not base[idx]['confirmed']
         cutoff = min(decision, time.time()) if preview else decision
         checks=[]
-        for r,rp,rows,a,b,ends,states,starts in sources:
+        required = strict and (idx>=strict_index or (since is not None and base[idx]['time']>=since))
+        for r,count,rp,rows,a,b,ends,states,starts in sources:
             j = idx if rp==period else bisect.bisect_right(ends,cutoff)-1
             if rp!=period:
                 while j>=0 and not rows[j]['confirmed']: j-=1
@@ -143,9 +207,15 @@ def evaluate(data, plan, period, history_limit=None):
                     if candidate>=0 and not rows[candidate]['confirmed']:
                         j = candidate
             j-=r.get('offset',0)
+            if required and j+1<count:
+                raise HistoryShortage(rp,len(rows)+count-j-1,len(rows))
             x,y = (a[j],b[j]) if j>=0 else (None,None)
             px,py = (a[j-1],b[j-1]) if j>0 else (None,None)
             ok,valid,evidence=temporal_check(states,j,r)
+            if required and not valid:
+                if r.get('temporal')=='streak' and states[j] is True and not evidence.get('streak_exact'):
+                    raise HistoryShortage(rp,len(rows)+1,len(rows))
+                raise ValueError(f"{rp} 指标数据缺失：{r['left']['name']} / {r['right']['name']}，无法判断本次条件")
             checks.append({'ok':ok,'valid':valid,'left':x,'right':y,'previous_left':px,'previous_right':py,'period':rp,'time':rows[j]['time'] if j>=0 else None,'offset':r.get('offset',0),'temporal':r.get('temporal','current'),'name':r.get('name',''),'left_time':rows[j-r['left'].get('offset',0)]['time'] if j>=r['left'].get('offset',0) else None,'right_time':rows[j-r['right'].get('offset',0)]['time'] if j>=r['right'].get('offset',0) else None,**evidence})
         # Missing inputs never produce a valid scan, including OR plans.
         if not all(c['valid'] for c in checks):

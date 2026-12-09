@@ -19,3 +19,9 @@ const expanded=updateDrawingRecords(many,'US.SNDK','15m',[...drawingsForPeriod(m
 assert.equal(expanded['US.SNDK:5m'].length,80);assert.equal(expanded['US.SNDK:15m'].length,1,'aggregate count must not delete shared objects');
 const full=normalizeDrawingRecords({'US.SNDK:15m':Array.from({length:100},(_,i)=>({id:`local-${i}`,price:100+i}))},'horizontal');
 assert.equal(updateDrawingRecords(full,'US.SNDK','15m',[...drawingsForPeriod(full,'US.SNDK','15m'),{id:'overflow',price:300}]),full,'full source bucket rejects update without trimming data');
+const {measureLabel}=await import('data:text/javascript;base64,'+Buffer.from(js).toString('base64'));
+const testTimes=[Date.parse('2025-04-03T15:00:00+08:00')/1000,Date.parse('2025-04-07T10:30:00+08:00')/1000,Date.parse('2025-04-07T11:30:00+08:00')/1000];
+const measure=(a,b)=>measureLabel({id:'measure',axis:'horizontal',points:[{time:a,price:10},{time:b,price:10}]},testTimes,t=>new Date(t*1000).toISOString().slice(0,16));
+assert.equal(measure(testTimes[2],testTimes[0]),'相隔 2 根 K 线 · 2025-04-07T03:30 → 2025-04-03T07:00');
+assert.match(measure(testTimes[0],testTimes[0]),/相隔 0 根/);
+assert.match(measure(testTimes[0]-1000,testTimes[1]),/区间未覆盖/);

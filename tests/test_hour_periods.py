@@ -11,6 +11,10 @@ from app import drawing_api
 
 
 class HourPeriodTests(unittest.TestCase):
+    def test_half_hour_macd_history_spans_more_than_one_trading_week(self):
+        with patch.object(market,'DEFAULT_DAYS',5), patch.object(market,'RETENTION_DAYS',30):
+            self.assertEqual(market.default_history_days('30m','SZ.159869'),30)
+
     def test_native_periods_and_cn_four_hour_daily_source(self):
         for period, kind in [('120m', 'K_120M'), ('240m', 'K_240M')]:
             self.assertEqual(market.PERIODS.get(period), kind)

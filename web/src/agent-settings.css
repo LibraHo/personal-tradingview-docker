@@ -29,7 +29,7 @@
 .ai-fields input {box-sizing:border-box;width:100%;min-width:0;padding:8px 10px;height:36px;color:inherit;background:var(--theme-surface-floating,#101c2a);border:1px solid var(--theme-border-strong,#425570);border-radius:5px;font:inherit;font-weight:400}
 .ai-settings .ai-description {margin-top:14px}
 .ai-card-foot {display:flex;align-items:center;justify-content:space-between;gap:12px;border-top:1px solid var(--ai-line);padding:10px 18px}
-.ai-settings .ai-action {display:inline-flex;align-items:center;justify-content:center;gap:4px;padding:7px 14px;color:#fff;background:var(--theme-primary,#2c649b);border:1px solid transparent;border-radius:5px;font:inherit;font-size:13px;font-weight:600;text-decoration:none;cursor:pointer}
+.ai-settings .ai-action {display:inline-flex;align-items:center;justify-content:center;gap:4px;padding:var(--control-padding);color:#fff;background:var(--theme-primary, #377ce7);border:1px solid transparent;border-radius:var(--control-radius);font:inherit;font-size:var(--control-font-size);font-weight:600;text-decoration:none;cursor:pointer}
 .ai-settings .ai-action:hover {filter:brightness(1.1)}
 .ai-usage,.ai-access {padding:12px 16px}
 .ai-usage {border-left:2px solid var(--ai-line)}

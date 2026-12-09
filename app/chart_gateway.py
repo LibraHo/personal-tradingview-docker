@@ -10,6 +10,7 @@ import urllib.request
 from fastapi import HTTPException, Request, WebSocket
 from fastapi.responses import Response
 from .drawing_api import authenticate as authenticate_drawing
+from .entry_urls import matches_browser_origin
 
 
 def register_chart_gateway(app, sessions, cookie):
@@ -46,8 +47,8 @@ def register_chart_gateway(app, sessions, cookie):
         return Response(payload, status_code=status, media_type='application/json')
 
     allowed = {
-        'GET': {'status', 'cache/status', 'trading-config', 'depth', 'symbols/names', 'symbols/search',
-                'quotes', 'chips/summary', 'order-flow', 'option-profile', 'bars', 'bars/older', 'bars/window', 'indicators', 'opening-range',
+        'GET': {'scanner/push-profiles', 'status', 'cache/status', 'trading-config', 'depth', 'symbols/names', 'symbols/search',
+                'quotes', 'chips/summary', 'order-flow', 'capital-flow', 'classified-vwap', 'option-profile', 'bars', 'bars/older', 'bars/window', 'chart/time-grid', 'indicators', 'opening-range',
                 'radar/catalog', 'radar/members', 'radar/heatmap', 'radar/emotion', 'radar/analytics', 'radar/limit-up'},
         'POST': {'quote/retry', 'python-indicator/validate', 'python-indicator', 'watchlists/import', 'watchlists/import-moomoo', 'strategy/evaluate'},
     }
@@ -130,7 +131,7 @@ def register_chart_gateway(app, sessions, cookie):
     async def market_stream(ws: WebSocket):
         key = hashlib.sha256(ws.cookies.get(cookie, '').encode()).hexdigest()
         session = sessions.get(key)
-        if (ws.url.scheme != 'wss' or ws.headers.get('origin') != 'https://' + ws.headers.get('host', '')
+        if (ws.url.scheme != 'wss' or not matches_browser_origin(ws.headers.get('origin'), ws.headers.get('host', ''))
                 or not session or session['expires'] <= time.time()):
             await ws.close(code=1008)
             return

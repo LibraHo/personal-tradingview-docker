@@ -8,7 +8,7 @@ export function measurePoints(axis:MeasureAxis,start:DrawingPoint,end:DrawingPoi
  return [start,axis==='horizontal'?{time:end.time,price:start.price}:{time:start.time,price:end.price}];
 }
 
-export function measureLabel(line:MeasureDrawing,times:readonly number[]):string {
+export function measureLabel(line:MeasureDrawing,times:readonly number[],formatTime:(time:number)=>string):string {
  const [start,end]=line.points;
  if(line.axis==='vertical'){
   const delta=end.price-start.price;
@@ -16,15 +16,20 @@ export function measureLabel(line:MeasureDrawing,times:readonly number[]):string
   const precision=Math.min(start.price,end.price)<1?4:2;
   return `价差 ${sign}${delta.toFixed(precision)}（${sign}${(100*delta/start.price).toFixed(2)}%）`;
  }
- let seconds=Math.abs(end.time-start.time);
- const duration:string[]=[];
- for(const [unit,size] of [['天',86400],['小时',3600],['分',60],['秒',1]] as const){
-  const amount=Math.floor(seconds/size);
-  if(amount)duration.push(amount+unit);
-  seconds%=size;
- }
- const a=times.indexOf(start.time),b=times.indexOf(end.time);
- return (duration.join('')||'0秒')+(a>=0&&b>=0?` · 相隔 ${Math.abs(b-a)} 根 K 线`:'');
+ const indexAt=(time:number)=>{
+  if(!times.length||time<times[0]||time>times[times.length-1])return null;
+  let lo=0,hi=times.length-1;
+  while(lo<hi){
+   const mid=Math.floor((lo+hi)/2);
+   if(times[mid]<time)lo=mid+1;
+   else hi=mid;
+  }
+  // Older and cross-period drawings may sit between two slots.
+  return lo&&time-times[lo-1]<times[lo]-time?lo-1:lo;
+ };
+ const a=indexAt(start.time),b=indexAt(end.time);
+ const count=a===null||b===null?'区间未覆盖':`相隔 ${Math.abs(b-a)} 根 K 线`;
+ return `${count} · ${formatTime(a===null?start.time:times[a])} → ${formatTime(b===null?end.time:times[b])}`;
 }
 export type DrawingStyle={color?:string;lineWidth?:1|2|3|4;lineStyle?:0|1|2;visible?:boolean;timeframeScope?:'current'|'all'};
 export type HorizontalDrawing=DrawingStyle&{id:string;price:number};

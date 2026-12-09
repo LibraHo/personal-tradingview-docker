@@ -18,6 +18,7 @@ class ChannelInput(BaseModel):
     success_value: str = Field(default='', max_length=100)
     extra_fields: dict[str,str] = Field(default_factory=dict)
     monitor_ids: list[str] = Field(default_factory=list, max_length=100)
+    all_monitors: bool = False
     confirmation: Literal['confirmed','preview','all'] = 'confirmed'
     daily_limit: int = Field(default=100, ge=1, le=1000)
 
@@ -43,8 +44,17 @@ def install(app, connect_db):
         s = ready()
         return {'channels':s.channels(),'monitors':s.monitors(),'records':s.records()}
 
+    @app.get(path+'/profiles', tags=['Notifications'], summary='读取推送方案和投递记录')
+    def profiles():
+        s = ready()
+        return {'channels':[{k:v for k,v in item.items() if k not in ('monitor_ids','all_monitors','confirmation')}
+                            for item in s.channels()], 'records':s.records()}
+
     def save(body, ident=None):
         data = body.model_dump(exclude={'url','headers'})
+        for key in ('monitor_ids','all_monitors','confirmation'):
+            if key not in body.model_fields_set:
+                data.pop(key)
         if body.url is not None:
             data['url'] = body.url.get_secret_value()
         if body.headers is not None:

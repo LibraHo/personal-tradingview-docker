@@ -161,8 +161,11 @@ class MarketData:
                 'historical_chips': getattr(self.provider, 'historical_chips', False) is True}
 
     def history(self, key, days, end_date=None):
+        requested_at = time.time()
         rows = self.feature('fetch_bars')(key, days, end_date, self.adjustment)
         bars = [normalize_bar(row, key, self.adjustment) for row in rows]
+        for bar in bars:
+            bar['observed_at'] = requested_at
         self.save(key, bars)
         return len(bars)
 
@@ -211,7 +214,7 @@ def market_of(value):
     value = value.upper()
     if value == 'US' or value.startswith('US.'):
         return 'US'
-    if value == 'CN' or value.startswith(('SH.', 'SZ.')):
+    if value == 'CN' or value.startswith(('SH.', 'SZ.', 'BJ.')):
         return 'CN'
     raise ValueError(f'无法确定行情市场 {value}')
 

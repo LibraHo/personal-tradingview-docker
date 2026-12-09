@@ -28,7 +28,7 @@ export default function ScanJobDetails({job}:{job:Record<string,any>}){
  const empty=new Set(snapshot?.empty_groups||[]);
  const exportRecord=()=>{
   const data={job_id:job.id,source:job.source,market_feed:job.market_feed,market_sources:job.market_sources,monitor_id:job.monitor_id,created:job.created,started:job.started,finished:job.finished,status:job.status,
-   plan:job.plan,execution_plan:job.execution_plan,scope_snapshot:snapshot,targets:job.targets,failures:job.failures,controls:job.controls};
+   plan:job.plan,execution_plan:job.execution_plan,scope_snapshot:snapshot,targets:job.targets,failures:job.failures,error:job.error,push_audit:job.push_audit,controls:job.controls};
   const url=URL.createObjectURL(new Blob([JSON.stringify(data,null,2)],{type:'application/json'}));
   const a=document.createElement('a');a.href=url;a.download=`scan-${job.id}.json`;a.click();setTimeout(()=>URL.revokeObjectURL(url),1000);
  };

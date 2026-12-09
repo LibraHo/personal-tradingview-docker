@@ -5,6 +5,7 @@ const closeBand = '观察收盘突破上轨：上一根收盘 ≤ 当时上轨�
 const slope = '观察斜率转升。上一根值 ≤ 再前一根，本根值 > 上一根，即由走平或下行转为上行。';
 
 export const observations:Record<string,string>={
+ VORTEX:'VI+ 上穿 VI−：上一根 VI+ ≤ VI−，本根 VI+ > VI−；VI− 上穿 VI+ 则反向比较。两线相等不算穿越。横盘时可能频繁交叉，当前 K 线尚未结束时数值也会变化。',
  SMA:priceCross,EMA:priceCross,WMA:priceCross,VWMA:priceCross,HMA:priceCross,DEMA:priceCross,TEMA:priceCross,BBI:priceCross,VWAP:priceCross,
  EXPMA:fastCross,
  BOLL:closeBand,KC:closeBand,
@@ -35,6 +36,7 @@ const start='取加权价（最高＋最低＋2×收盘）÷4 的 4 根均值，
 const sixRows='MACD 比快慢 EMA 之差与其信号线；KDJ 比区间位置的快慢平滑；RSI 比短长周期平滑涨幅占比；LWR 比收盘距区间高点的相对位置经一次与二次平滑的值；BBI 比收盘与四条均线的平均；MTM 比快慢两组双重平滑涨跌额占绝对变动的比例。每一排都用严格大于判红，相等判绿。';
 const resonance='例如，上一根偏离度 4.8%，本根升到 5.2%，只满足首次走强。如果同根收盘也上穿 0.7×EMA5＋0.3×EMA10，且成交量严格大于含本根的 5 根均量×1.5，两个条件才合成共振。量恰好等于 1.5 倍或突破在下一根发生，都不算本根共振。偏离度的基准是最近 13 根各自成交均价的算术平均。';
 export const signalPrinciples:Record<string,string[]>={
+ VORTEX:['每根正向运动 VM+＝|本根最高价−上根最低价|，负向运动 VM−＝|本根最低价−上根最高价|。TR 取本根高低差、|本根最高价−上根收盘|、|本根最低价−上根收盘|中的最大值。','VI+＝最近 N 根 VM+ 之和÷同期 TR 之和；VI−＝最近 N 根 VM− 之和÷同期 TR 之和。先求和再相除，不使用 EMA 或 Wilder 平滑，也不乘以 100。默认 N＝14，需要至少 15 根 K 线；历史不足或同期 TR 之和为零时留空。'],
  CHIEF_RESONANCE:[resonance],CHIEF_RESONANCE_PANE:[resonance],
  HAOYUNLAI_WAVE:[
  '预警为何在这根出现？把收盘在近 N 根高低区间的位置换算成 0–100。对 27 根位置依次按 1/5、1/3、1/2 平滑得 A、B、C，底部值＝5A−3B−C。对 10 根位置取 EMA7 得 E，再算 EMA5（3E−2×EMA10(E)）得到振荡值。底部值 ≤5 用于识别低位，振荡值连续五次未升后首次上升，用于识别低位中的拐头。',baseWave,

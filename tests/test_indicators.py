@@ -1,5 +1,6 @@
 import unittest
 from app.indicators import calculate
+from app.stock_watch_signals import structure_lines
 
 
 def bar(i, close, volume=1, session='regular', date='2026-10-22'):
@@ -9,6 +10,15 @@ def bar(i, close, volume=1, session='regular', date='2026-10-22'):
 
 
 class IndicatorTests(unittest.TestCase):
+    def test_macd_dulling_must_clear_the_intervening_price_extreme(self):
+        prices = [90,125,128,100,95,135,138,97,100,129,130,138,139]
+        dif = [-1,25,30,-4,-3,32,34,-1,-1,15,16,19,20]
+        hist = [-1,1,1,-1,-1,1,1,-1,-1,1,1,1,1]
+        for sign, label in ((1,'顶部钝化'),(-1,'底部钝化')):
+            rows = [bar(i,200 + sign * price) for i,price in enumerate(prices)]
+            events = structure_lines(rows,[sign * d for d in dif],[sign * h for h in hist])
+            self.assertEqual([i for i,v in enumerate(events[label]) if v],[12])
+
     def test_multiple_ma_and_ema_periods(self):
         rows = [bar(i, i+1) for i in range(30)]
         self.assertEqual(list(calculate(rows, 'EMA', {'periods':[5,10,20]})), ['EMA5','EMA10','EMA20'])

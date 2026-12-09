@@ -28,6 +28,245 @@ class APITests(unittest.TestCase):
             with db:yield db
         finally:db.close()
     def headers(self,t):return {'Authorization':'Bearer '+t['token']}
+
+    def test_per_run_signal_routing_and_delivery_receipts(self):
+        from app.notifications import Notifications
+        notify = Notifications(self.db)
+        notify.init()
+        channel = notify.save({'name':'渠道','url':'https://chosen.test/push','enabled':True})
+        plan = self.s.plan({'periods':['5m'],'scope':{'kind':'all','market':'US'},
+                            'rules':[{'left':{'name':'PRICE','line':'close'},'op':'gt','right':{'name':'NUMBER','value':10}}]})
+        monitor = self.client.post('/api/scanner/monitors',json={'plan_id':plan['id'],'push_channel_ids':[channel['id']]}).json()
+        job = dict(id='j1',monitor_id=monitor['id'],push_audit_version=1,status='completed',plan=plan,
+                   created=100,done=1,total=1,results=[],failures=[])
+        self.s.put('jobs',job)
+        self.s.put('jobs',{**job,'id':'j2','created':101})
+        self.s.put('jobs',{**job,'id':'manual','monitor_id':None})
+        tick = dict(time=monitor['activated_at'],close_time=monitor['activated_at']+10,match=True,valid=True,confirmed=True)
+        row = dict(symbol='US.AAPL',period='5m')
+        self.s.record(monitor,plan,row,[tick],job_id='j1')
+        self.s.record(monitor,plan,row,[tick],job_id='j2')
+        self.assertEqual(row['signal_note'],'没有新的有效 K 线')
+        notify.collect()
+        def detail(ident):
+            return self.client.get('/api/scanner/jobs/'+ident).json()['push_audit']
+        first = detail('j1')['signals']
+        self.assertEqual(len(first),1)
+        self.assertEqual([d['status'] for d in first[0]['deliveries']],['pending'])
+        with self.db() as db:
+            db.execute("UPDATE notification_outbox SET status='failed',attempts=3,error='HTTP 503' WHERE event_id=?",(first[0]['event_id'],))
+        delivery = detail('j1')['signals'][0]['deliveries'][0]
+        self.assertEqual((delivery['status'],delivery['attempts'],delivery['error']),('failed',3,'HTTP 503'))
+        self.assertEqual(detail('j2')['signals'],[])
+        items = self.client.get('/api/scanner/jobs',params={'monitor_id':monitor['id']}).json()['items']
+        self.assertEqual([(i['id'],i['push_counts']) for i in items],[('j2',{}),('j1',{'failed':1})])
+        self.client.put('/api/scanner/monitors/'+monitor['id'],json={'push_channel_ids':[]}).raise_for_status()
+        self.s.record(monitor,plan,{**row,'symbol':'US.MSFT'},[tick],job_id='j2')
+        skipped = detail('j2')['signals'][0]
+        self.assertEqual(skipped['reason'],'本监控没有绑定推送方案')
+        self.assertEqual(skipped['deliveries'],[])
+        legacy = {**job,'id':'legacy'}
+        del legacy['push_audit_version']
+        self.s.put('jobs',legacy)
+        self.assertFalse(detail('legacy')['known'])
+
+    def test_once_stops_on_first_committed_event_and_delivery_survives_restart(self):
+        from concurrent.futures import ThreadPoolExecutor
+        from unittest.mock import patch
+        from app.notifications import Notifications
+        notify=Notifications(self.db)
+        notify.init()
+        channel=notify.save({'name':'我的渠道','url':'https://chosen.test/push','enabled':True})
+        plan=self.s.plan({'periods':['5m'],'scope':{'kind':'all','market':'US'},
+                          'rules':[{'left':{'name':'PRICE','line':'close'},'op':'gt','right':{'name':'NUMBER','value':10}}]})
+        path='/api/scanner/monitors'
+        body={'request_id':'e'*32,'plan_id':plan['id'],'push_channel_ids':[channel['id']],'validity':{'mode':'once'}}
+        monitor=self.client.post(path,json=body).json()
+        uri=path+'/'+monitor['id']
+        self.assertEqual(monitor['validity_status'],'active')
+        self.assertEqual(len(notify.records()),1)
+        mark=monitor['activated_at']
+        no_match={'time':mark,'close_time':mark+10,'match':False,'valid':True,'confirmed':True}
+        point={**no_match,'time':mark+10,'close_time':mark+20,'match':True}
+        def record(symbol, values):
+            return self.s.record(monitor,plan,{'symbol':symbol,'period':'5m'},values)
+        record('US.QQQ',[no_match])
+        self.assertTrue(self.client.get(uri).json()['enabled'])
+        with ThreadPoolExecutor(2) as workers:
+            results=list(workers.map(lambda symbol: record(symbol,[no_match,point,{**point,'time':mark+20}]), ['US.SPY','US.QQQ']))
+        self.assertEqual(sum(bool(result) for result in results),1)
+        restarted=ScanService(self.s.main,None)
+        restarted.init()
+        restarted.record(monitor,plan,{'symbol':'US.MSFT','period':'5m'},[point])
+        state=self.client.post(path,json=body).json()
+        self.assertEqual(state['validity_status'],'triggered')
+        self.assertFalse(state['enabled'])
+        events=self.client.get('/api/scanner/events').json()['items']
+        self.assertEqual([r['event_id'] for r in events],[state['triggered_event_id']])
+        self.assertEqual(self.client.post(uri+'/start').status_code,409)
+        self.assertEqual(self.client.put(uri,json={'enabled':True,'validity':{'mode':'once'}}).status_code,409)
+        notify.init(recover=True)
+        notify.collect()
+        with patch('app.notifications.send_webhook'):
+            notify.deliver_one()
+            with self.db() as db:
+                db.execute('UPDATE notification_channels SET last_attempt=0')
+            notify.deliver_one()
+        self.assertEqual([r['status'] for r in notify.records()],['accepted','accepted'])
+
+    def test_expiry_boundary_and_intentional_extension(self):
+        import time
+        from unittest.mock import patch
+        path='/api/scanner/stock-watches'
+        deadline=int(time.time())+3600
+        rule={'left':{'name':'PRICE','line':'close'},'op':'gt','right':{'name':'NUMBER','value':10}}
+        body={'symbol':'US.QQQ','request_id':'e'*32,'plan':{'rules':[rule],'periods':['5m']},
+              'validity':{'mode':'until','expires_at':deadline}}
+        monitor=self.client.post(path,json=body).json()
+        uri='/api/scanner/monitors/'+monitor['id']
+        point={'time':deadline-10,'close_time':deadline,'match':True,'valid':True,'confirmed':True}
+        with patch('time.time',return_value=deadline):
+            self.s.record(monitor,monitor['plan'],{'symbol':'US.QQQ','period':'5m'},[point])
+            self.assertEqual(self.client.get('/api/scanner/events').json()['items'],[])
+            state=self.client.post(path,json=body).json()
+            self.assertFalse(state['enabled'])
+            self.assertEqual(state['validity_status'],'expired')
+            self.assertEqual(self.client.post(path,json={**body,'request_id':'f'*32}).status_code,422)
+            self.assertEqual(self.client.post(uri+'/start').status_code,409)
+            updated=self.client.put(uri,json={'validity':{'mode':'until','expires_at':deadline+3600}}).json()
+            self.assertEqual(updated['validity_status'],'active')
+            self.assertFalse(updated['enabled'])
+            self.assertTrue(self.client.post(uri+'/start').json()['enabled'])
+            self.s.record(monitor,monitor['plan'],{'symbol':'US.QQQ','period':'5m'},[point])
+            self.assertEqual(self.client.get('/api/scanner/events').json()['items'],[])
+        invalid=self.client.put(uri,json={'validity':{'mode':'until','expires_at':1}})
+        self.assertEqual(invalid.status_code,422)
+        self.assertIn('截止时间须晚于当前时间',invalid.text)
+
+    def test_legacy_receipts_and_missing_validity_default_to_always(self):
+        path='/api/scanner/stock-watches'
+        rule={'left':{'name':'PRICE','line':'close'},'op':'gt','right':{'name':'NUMBER','value':10}}
+        body={'symbol':'US.QQQ','request_id':'e'*32,'plan':{'rules':[rule],'periods':['5m']}}
+        stock=self.client.post(path,json=body).json()
+        group_path='/api/scanner/monitors'
+        group_body={'plan_id':stock['plan_id'],'request_id':'d'*32}
+        group=self.client.post(group_path,json=group_body).json()
+        for uri,request,original in ((path,body,stock),(group_path,group_body,group)):
+            with self.db() as db:
+                db.execute("UPDATE scan_monitors SET payload=json_remove(payload,'$.validity') WHERE id=?",(original['id'],))
+            receipt=self.client.post(uri,json={**request,'validity':{'mode':'always'}}).json()
+            self.assertEqual(receipt['id'],original['id'])
+            self.assertEqual(receipt['validity'],{'mode':'always'})
+            self.assertEqual(receipt['validity_status'],'active')
+            self.assertEqual(self.client.post(uri,json={**request,'validity':{'mode':'once'}}).status_code,409)
+
+    def test_creation_notifies_only_selected_channels_once(self):
+        from app.notifications import Notifications, Rejected
+        from unittest.mock import patch
+        notify=Notifications(self.db)
+        notify.init()
+        chosen=notify.save({'name':'所选','url':'https://chosen.test/push','enabled':True})
+        notify.save({'name':'其他','url':'https://other.test/push','enabled':True,'all_monitors':True})
+        disabled=notify.save({'name':'已停用','url':'https://off.test/push','enabled':False})
+        watch={'symbol':'US.QQQ','request_id':'c'*32,'interval_seconds':300,
+               'push_channel_ids':[chosen['id'],chosen['id'],disabled['id']],
+               'plan':{'name':'价格提醒','periods':['5m'],'rules':[{'left':{'name':'PRICE','line':'close'},
+                       'op':'gt','right':{'name':'NUMBER','value':10}}]}}
+        path='/api/scanner/stock-watches'
+        receipt=self.client.post(path,json=watch)
+        receipt.raise_for_status()
+        self.assertEqual(receipt.json()['start_notice_channels'],1)
+        self.assertEqual(self.client.post(path,json=watch).json()['id'],receipt.json()['id'])
+        self.assertEqual(len(notify.records()),1)
+        self.assertEqual(notify.records()[0]['channel_id'],chosen['id'])
+        with patch('app.notifications.send_webhook',side_effect=Rejected('限流')):
+            notify.deliver_one()
+        notify.init(recover=True)
+        self.assertEqual(notify.records()[0]['status'],'retry')
+        with self.db() as db:
+            db.execute('UPDATE notification_channels SET last_attempt=0')
+            db.execute('UPDATE notification_outbox SET next_attempt=0')
+        with patch('app.notifications.send_webhook') as send:
+            notify.deliver_one()
+            _,message,_=send.call_args.args
+            self.assertIn('已启动',message['title'])
+            self.assertIn('US.QQQ',message['body'])
+            self.assertIn('300 秒',message['body'])
+        self.assertEqual(notify.records()[0]['status'],'accepted')
+        self.assertEqual(self.client.get('/api/scanner/events').json()['items'],[])
+
+    def test_group_creation_receipt_survives_edit_and_cannot_resurrect_a_deletion(self):
+        from app.notifications import Notifications
+        notify=Notifications(self.db)
+        notify.init()
+        channel=notify.save({'name':'所选渠道','url':'https://example.test/notify','enabled':True})
+        rule={'left':{'name':'PRICE','line':'close'},'op':'gt','right':{'name':'NUMBER','value':10}}
+        plan=self.s.plan({'name':'monitor','periods':['5m'],'rules':[rule],'scope':{'kind':'all','market':'US'}})
+        path='/api/scanner/monitors'
+        body={'plan_id':plan['id'],'enabled':True,'request_id':'4'*32,'push_channel_ids':[channel['id']]}
+        first=self.client.post(path,json=body)
+        self.assertEqual(first.status_code,200,first.text)
+        ident=first.json()['id']
+        self.assertEqual(self.client.post(path,json=body).json()['id'],ident)
+        self.assertEqual(first.json()['start_notice_channels'],1)
+        self.assertEqual(len(notify.records()),1)
+        self.assertEqual(len(self.s.list('monitors')),1)
+        self.assertEqual(self.client.post(path,json={**body,'interval_seconds':30}).status_code,409)
+        self.assertEqual(self.client.put(path+'/'+ident,json={'request_id':'5'*32}).status_code,422)
+        self.client.put(path+'/'+ident,json={'interval_seconds':300}).raise_for_status()
+        self.assertEqual(self.client.post(path,json=body).json()['interval_seconds'],300)
+        self.client.delete(path+'/'+ident).raise_for_status()
+        self.assertEqual(self.client.post(path,json=body).status_code,409)
+        self.assertNotEqual(self.client.post(path,json={**body,'request_id':'5'*32}).json()['id'],ident)
+        legacy=self.client.post(path,json={'plan_id':plan['id']})
+        self.assertEqual(legacy.status_code,200)
+
+    def test_delete_monitor_preserves_history_and_cancels_pending_delivery(self):
+        from app.notifications import Notifications
+        from unittest.mock import patch
+        notifications=Notifications(self.db)
+        notifications.init()
+        notifications.save({'name':'旧版全部订阅','url':'https://example.test/notify','enabled':True,'all_monitors':True})
+        path='/api/scanner/stock-watches'
+        rule={'left':{'name':'PRICE','line':'close'},'op':'gt','right':{'name':'NUMBER','value':10}}
+        body={'symbol':'US.AAPL','request_id':'a'*32,'plan':{'rules':[rule],'periods':['5m']}}
+        monitor=self.client.post(path,json=body).json()
+        ident=monitor['id']
+        uri='/api/v1/monitors/'+ident
+        row={'symbol':'US.AAPL','period':'5m'}
+        point={'time':monitor['activated_at']+60,'close_time':monitor['activated_at']+360,
+               'match':True,'valid':True,'confirmed':True}
+        self.s.record(monitor,monitor['plan'],row,[point])
+        notifications.collect()
+        self.assertEqual(notifications.records()[0]['status'],'pending')
+        job={'id':'result','monitor_id':ident,'status':'partial','done':3,'total':3,'matched_count':2,
+             'finished':100,'created':90,'plan':monitor['plan'],'results':[],'failures':[{}]}
+        self.s.put('jobs',job)
+        self.s.put('jobs',{**job,'id':'scheduled','status':'paused','created':110,'finished':None})
+        state=self.client.get('/api/scanner/monitors/'+ident).json()
+        self.assertEqual(state['active_job']['status'],'paused')
+        self.assertEqual(state['last_completed_job']['failure_count'],1)
+        self.assertEqual(self.client.delete(uri,headers=self.headers(self.read)).status_code,403)
+        self.assertEqual(self.client.delete(uri,headers=self.headers(self.admin)).json(),{'id':ident,'deleted':True})
+        self.assertEqual(self.client.delete('/api/scanner/monitors/'+ident).status_code,200)
+        self.assertEqual(self.client.get('/api/scanner/monitors/'+ident).status_code,404)
+        self.assertEqual(self.s.get('jobs','scheduled')['status'],'cancelled')
+        self.assertEqual(self.s.get('jobs','result')['status'],'partial')
+        self.assertEqual(self.s.get('plans',monitor['plan_id'])['name'],monitor['plan']['name'])
+        self.s.record(monitor,monitor['plan'],row,[{**point,'time':point['time']+600}])
+        with self.db() as db:
+            self.assertEqual(db.execute('SELECT COUNT(*) FROM scan_events').fetchone()[0],1)
+            self.assertEqual(db.execute('SELECT COUNT(*) FROM scan_checkpoints').fetchone()[0],0)
+        with patch('app.notifications.send_webhook') as send:
+            notifications.collect()
+            notifications.deliver_one()
+            send.assert_not_called()
+        self.assertEqual(notifications.records()[0]['status'],'cancelled')
+        self.assertEqual(self.client.post(path,json=body).status_code,409)
+        replacement=self.client.post(path,json={**body,'request_id':'b'*32})
+        self.assertEqual(replacement.status_code,200)
+        self.assertNotEqual(replacement.json()['id'],ident)
+
     def test_single_stock_watch_is_atomic_and_retryable(self):
         rule = {'left':{'name':'MACD','line':'底部结构'},'op':'eq','right':{'name':'NUMBER','value':1}}
         payload = {'symbol':'US.AAPL','request_id':'1'*32,'plan':{'rules':[rule],'periods':['5m'],'live':False}}
@@ -41,6 +280,98 @@ class APITests(unittest.TestCase):
         self.assertEqual(self.client.post(path,json={**payload,'request_id':'2'*32}).status_code,422)
         self.assertEqual(len(self.s.list('plans')),1)
         self.assertEqual(len(self.s.list('monitors')),1)
+
+    def test_stock_and_group_session_windows_are_validated_and_persisted(self):
+        from test_monitor_sessions import windows
+        body={'symbol':'US.AAPL','request_id':'a'*32,'session_windows':windows('US',('20:00','04:00')),
+              'schedule':{'kind':'daily','timezone':'America/New_York','times':['22:00']},
+              'plan':{'periods':['5m'],'rules':[{'left':{'name':'PRICE','line':'close'},'op':'gt','right':{'name':'NUMBER','value':1}}]}}
+        path='/api/scanner/stock-watches'
+        receipt=self.client.post(path,json=body)
+        receipt.raise_for_status()
+        monitor=receipt.json()
+        self.assertEqual(monitor['session_windows'],body['session_windows'])
+        self.assertEqual(monitor['schedule']['times'],['22:00'])
+        self.assertEqual(self.client.post(path,json=body).json()['id'],monitor['id'])
+        self.assertEqual(self.client.post(path,json={**body,'schedule':None}).status_code,409)
+        group=self.client.post('/api/scanner/monitors',json={'plan_id':monitor['plan_id'],'session_windows':body['session_windows']}).json()
+        edit='/api/scanner/monitors/'+group['id']
+        self.assertEqual(self.client.put(edit,json={'session_windows':windows('CN',('19:00','20:10'))}).status_code,422)
+        self.assertEqual(self.client.get(edit).json()['session_windows'],body['session_windows'])
+        review={'CN':[{'start':'18:10','end':'18:40','basis':'close'}]}
+        self.assertEqual(self.client.put(edit,json={'session_windows':review}).json()['session_windows'],review)
+        self.assertEqual(self.client.get(edit).json()['session_windows'],review)
+        self.assertEqual(self.client.put(edit,json={'session_windows':None}).json()['session_windows'],{})
+
+    def test_push_profiles_and_atomic_task_binding(self):
+        from app.notifications import Notifications
+        from app.notification_api import install as install_notifications
+        from unittest.mock import patch
+        notify=Notifications(self.db)
+        notify.init()
+        a=notify.save({'name':'工作通知','url':'https://work.test/send','enabled':True,'all_monitors':True})
+        b=notify.save({'name':'备用通知','url':'https://backup.test/send','headers':{'Authorization':'hidden'}})
+        profiles=self.client.get('/api/scanner/push-profiles').json()['items']
+        self.assertEqual(profiles,[{k:v for k,v in c.items() if k in ('id','name','enabled')} for c in (a,b)])
+        rule={'left':{'name':'MACD','line':'底部结构'},'op':'eq','right':{'name':'NUMBER','value':1}}
+        watch={'symbol':'US.AAPL','request_id':'c'*32,'plan':{'rules':[rule],'periods':['5m']},'push_channel_ids':['missing']}
+        self.assertEqual(self.client.post('/api/scanner/stock-watches',json=watch).status_code,422)
+        self.assertEqual(self.s.list('plans'),[])
+        self.assertEqual(self.s.list('monitors'),[])
+        watch['push_channel_ids']=[a['id'],b['id']]
+        first=self.client.post('/api/scanner/stock-watches',json=watch).json()
+        self.assertEqual(first['push_channel_ids'],watch['push_channel_ids'])
+        self.assertEqual(first['push_channels'],1)
+        self.assertEqual(self.client.post('/api/scanner/stock-watches',json=watch).json()['id'],first['id'])
+        self.assertEqual(self.client.post('/api/scanner/stock-watches',json={**watch,'push_channel_ids':[]}).status_code,409)
+        path='/api/scanner/monitors/'+first['id']
+        self.assertEqual(self.client.put(path,json={'interval_seconds':45}).json()['push_channel_ids'],watch['push_channel_ids'])
+        self.assertEqual(self.client.put(path,json={'interval_seconds':50,'push_channel_ids':['missing']}).status_code,422)
+        self.assertEqual(self.client.get(path).json()['interval_seconds'],45)
+        self.assertEqual(self.client.put(path,json={'push_channel_ids':[]}).json()['push_channels'],0)
+        self.assertEqual(self.client.post('/api/scanner/monitors',json={'plan_id':first['plan_id'],'push_channel_ids':['missing']}).status_code,422)
+        self.assertEqual(len(self.s.list('monitors')),1)
+        group=self.client.post('/api/scanner/monitors',json={'plan_id':first['plan_id'],'push_channel_ids':[a['id']]}).json()
+        self.assertEqual(group['push_channel_ids'],[a['id']])
+        with self.db() as db:
+            for i in range(120):
+                ident='legacy-'+str(i)
+                db.execute('INSERT INTO scan_monitors VALUES(?,?,0)',(ident,json.dumps({'id':ident,'plan':{'live':True}})))
+        install_notifications(self.app,self.db)
+        with patch.object(Notifications,'monitors',side_effect=AssertionError('configuration read task list')):
+            compact=self.client.get('/api/trade/notifications/profiles').json()
+        self.assertEqual(set(compact),{'channels','records'})
+        self.assertEqual(len(compact['channels']),2)
+        for private in ('monitor_ids','all_monitors','confirmation','https://work.test','hidden'):
+            self.assertNotIn(private,json.dumps(compact))
+        edited=self.client.put('/api/trade/notifications/channels/'+a['id'],json={'name':'工作通知二','enabled':True})
+        self.assertEqual(edited.status_code,200,edited.text)
+        self.assertTrue(edited.json()['all_monitors'])
+        self.assertEqual(self.client.get('/api/scanner/monitors/legacy-110').json()['push_channel_ids'],[a['id']])
+
+    def test_configured_channel_receives_new_stock_watch_signals(self):
+        from app.notifications import Notifications
+        from unittest.mock import patch
+        notifications=Notifications(self.db)
+        notifications.init()
+        notifications.save({'name':'监控推送','url':'https://example.test/send','enabled':True,
+                            'all_monitors':True,'monitor_ids':[],'confirmation':'confirmed'})
+        rule={'left':{'name':'MACD','line':'底部结构'},'op':'eq','right':{'name':'NUMBER','value':1}}
+        monitor=self.client.post('/api/scanner/stock-watches',json={'symbol':'US.AAPL','request_id':'3'*32,
+            'plan':{'rules':[rule],'periods':['5m'],'live':False}}).json()
+        listed=self.client.get('/api/scanner/monitors').json()['items']
+        self.assertEqual([(m['id'],m['push_channels']) for m in listed],[(monitor['id'],1)])
+        self.assertNotIn('example.test',json.dumps(listed))
+        stamp=int(monitor['activated_at'])+1
+        point={'time':stamp,'close_time':stamp+300,'match':True,'valid':True,'confirmed':True}
+        for _ in range(2):
+            self.s.record(monitor,monitor['plan'],{'symbol':'US.AAPL','period':'5m'},[point])
+            notifications.collect()
+        with patch('app.notifications.send_webhook') as send:
+            notifications.deliver_one()
+            notifications.deliver_one()
+            self.assertEqual(send.call_count,1)
+        self.assertEqual([entry['status'] for entry in notifications.records()],['accepted'])
 
     def test_markets_and_bars_use_per_market_price_and_live_sources(self):
         from unittest.mock import AsyncMock, Mock, patch

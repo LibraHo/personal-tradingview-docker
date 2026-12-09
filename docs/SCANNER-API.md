@@ -33,7 +33,8 @@ OpenAPI：`http://192.168.101.103:8088/openapi.json`，交互文档 `/docs`。�
 | `/jobs`、`/jobs/{id}` | GET 最近任务、进度/结果/失败项 |
 | `/jobs/{id}/cancel` | POST 取消（当前上游请求返回后停止） |
 | `/stock-watches` | POST 原子创建单只股票的方案并启动盯盘，返回监控对象及 id。 |
-| `/monitors`、`/monitors/{id}` | GET/POST、GET 持久监控 |
+| `/monitors` | GET 监控列表，POST 创建监控 |
+| `/monitors/{id}` | GET 监控详情，PUT 修改配置，DELETE 删除监控。删除后停止调度，已有方案、扫描记录和信号事件保留 |
 | `/monitors/{id}/start`、`/monitors/{id}/pause` | POST 启动/暂停后续扫描；可另行取消正在执行的 job |
 | `/events?after=0&limit=100` | GET 增量事件；过滤 monitor_id/symbol/market/period/plan_id/confirmation；next_cursor/has_more |
 | `/health` | GET 行情连接、调度器、最后成功扫描、监控异常 |
@@ -81,10 +82,14 @@ OpenAPI：`http://192.168.101.103:8088/openapi.json`，交互文档 `/docs`。�
 
 ## 调度与事件语义
 
-创建监控：`POST /monitors`，字段 plan_id、interval_seconds（30–86400）、follow_watchlists、trading_only、backfill、enabled。
+创建监控使用 `POST /monitors`。可设置 plan_id、interval_seconds（30–86400）、schedule、session_windows、follow_watchlists、backfill 和 enabled。
+创建时传入 `push_channel_ids`，已启用的任务会向每个选中且启用的渠道排队投递一条开始通知。回执的 `start_notice_channels` 是入队渠道数；实际结果可在推送设置的投递记录查看。个股盯盘和分组监控均可用同一 request_id 重试同一次创建。暂停后恢复沿用原任务。
+个股和分组任务均支持 `validity`。`{"mode":"always"}` 表示一直有效（默认值），`{"mode":"once"}` 在首次产生命中事件时失效，`{"mode":"until","expires_at":1893427200}` 在指定时刻失效。expires_at 是 Unix 秒，页面按北京时间填写和显示。列表和详情的 `validity_status` 区分 active、triggered 和 expired。开始通知与未命中的检查均不会消耗一次性任务。
 新方案默认包含未收线 K 线，使用常规时段行情，跟随关注列表，启用后识别新事件，不回填。首次建监控可显式 backfill=true 回填最近50根。监控固定创建时方案版本；编辑方案不会暗中改变运行中的监控。
 
-调度器每5秒检查到期任务；批次串行，复用行情缓存与限速。交易日历来自 OpenD 的 TradeDateMarket，处理夏令时、美国半日市及 A 股午休。允许收盘后10分钟完成最终确认，首次运行与长时间断线恢复可在盘外执行。实际周期受标的数、上游限速、重试和队列影响，不保证30秒内遍历全部关注标的。
+每个市场均可在 `session_windows` 中设置 1–8 个互不重叠的时段。页面里的 A 股和美股时间均使用北京时间。A 股填 10:00–14:00，实际运行 10:00–11:30 和 13:00–14:00。美股自定义时段通过 `timezone:"Asia/Shanghai"` 固定北京钟点，例如 23:00–次日 01:00。美股交易所预设和既有未标时区的美股窗口按美股交易所钟点调度，在界面上换算为北京时间。固定时刻的星期以 `schedule.timezone` 为准。调度器还会检查各市场交易日历，实际检查间隔受标的数量、上游限速和队列影响。
+
+A 股可显式添加盘后复查，例如 `{"CN":[{"start":"18:00","end":"18:30","basis":"close"}]}`。在交易日的所选窗口，按当天收盘的最后一根 K 线检查。盘后创建的任务也可检查当天收线。美股盘后分钟周期使用盘后行情，日、周、月周期使用当天已经完成的周期收线。同一任务反复检查同一根收线时，沿用该信号的事件编号。
 
 确认按该根 K 线的完成时间判断，不再等待下一根出现。盘中预览和收盘确认分别标记，每根 K 线每种确认状态最多一个稳定事件。监控检查点、事件和状态保存于 NAS SQLite；重试/重启不会重复创建同一事件。离开条件后在后续 K 线重新满足会有新事件。恢复会检查当前可用历史，检查点超出缓存历史窗口会报错，不宣称已完整补跑。
 
@@ -99,7 +104,7 @@ OpenAPI：`http://192.168.101.103:8088/openapi.json`，交互文档 `/docs`。�
 - 美股 MA20/MA50/新高新低统计明确使用 NAS 关注样本，非全市场或标普500。新高新低为前252根日线收盘极值，使用不复权数据，拆股等公司行动可能影响结果；窗口不足单独缩小分母。行业扩散使用11行业 ETF，SPY/RSP 是代理比较，不伪称板块指数。
 - US .IXIC/.SOX 当前 OpenD 返回“不支持美股指数”，保留为失败，不替换成 ETF 或零值。
 - A股没有独立 theme 热力图，使用完整 concept 概念题材目录；OpenD OTHER 不能作为目录查询参数。美股 theme 有27类，其中包含ETF类别，应按数据源实际含义理解。
-- 扫描无数据、指标预热不足、过期缓存、停牌导致缺少应有K线均作为失败，不算命中。当前扫描与图表一致使用常规时段、不复权；盘前/盘后扫描尚未开放。
+- 扫描无数据、指标预热不足、过期缓存、停牌导致缺少应有 K 线均作为失败。一次性条件扫描默认使用常规时段。美股定时监控按所选时段请求相应分钟行情，扩展时段的可用性取决于行情源和标的。
 - 本次没有发送外部通知，没有提交任何交易订单。
 
 
@@ -130,11 +135,13 @@ OpenAPI：`http://192.168.101.103:8088/openapi.json`，交互文档 `/docs`。�
 监控 `event_mode` 默认 `on_enter`（从不满足变为满足），可设 `each_bar`（每根满足的 K 线各一次）。若想第二、第三天都通知，使用连续2–3根条件并选 `each_bar`。同根轮询、重试和重启不重复产生同一状态事件；盘中预览与收盘确认有独立事件状态。已有监控仍固定原方案版本，编辑方案不自动改变运行中的监控。
 
 
+扫描按标的、周期、行情时段和复权口径读取 NAS 缓存。系统根据交易日历核对最近应收线，缺少该根 K 线或缺少收线后的行情记录时刷新尾部。指标预热、交叉的前一根、历史偏移、条件窗口和方案回看共同决定所需根数。跨周期规则在每个判定时点计算需求。历史不足时沿相邻时间段向前回补，已有覆盖优先读取缓存。到达数据源或配置的历史边界仍不足时，该标的和周期记为失败，并给出所需与可用根数。全部标的失败时任务为 failed，部分标的失败时为 partial。
+
 ## 异步任务、时间记录与结果复用（2026-11-19）
 
 POST /api/v1/plans/{id}/run 先持久创建任务，再在后台解析名单和读取行情。新任务通常返回 HTTP 202 和 job_id，不等待股票名称或板块成分接口完成。保留原 id、plan、status、done、total 字段。
 
-请求体可省略，也可传 {"request_id":"同一次请求的固定编号","force":false,"reuse_seconds":86400}。Idempotency-Key 请求头与 request_id 等效，两者同时提供时须相同。相同编号重试始终返回同一任务；编号被用于不同参数时返回 409。参数相同且正在排队、执行或暂停时复用该任务。默认复用过去 24 小时内 completed/partial 结果，force=true 或 reuse_seconds=0 可显式刷新已结束结果。监控按自身配置产生新轮次，不受手动扫描的默认复用窗口限制。
+请求体可省略，也可传 {"request_id":"同一次请求的固定编号","force":false,"reuse_seconds":86400}。Idempotency-Key 请求头与 request_id 等效，两者同时提供时须相同。相同编号重试始终返回同一任务；编号被用于不同参数时返回 409。参数相同且正在排队、执行或暂停时复用该任务。默认仅复用 24 小时内且仍在行情有效期内的 completed 结果。进入下一收线或盘中刷新时点会重新检查，force=true 或 reuse_seconds=0 可显式刷新已结束结果。监控按自身配置产生新轮次，不受手动扫描的默认复用窗口限制。
 
 GET /api/v1/plans/{id}/results 读取已有结果，不触发扫描。返回 ready、fresh、status、job_id、age_seconds、result_complete、retry_after_seconds、参数快照、命中和失败记录。max_age_seconds 默认 86400，可由调用方指定。partial 已结束但不完整，ready=true、result_complete=false。queued/running 等状态 ready=false；暂停任务 needs_action=true，不会自行继续。
 
@@ -150,7 +157,10 @@ POST /jobs/{id}/pause、/resume、/cancel 分别暂停、继续和取消。正�
 {
   "plan_id": "已有方案编号",
   "enabled": false,
-  "trading_only": true,
+  "session_windows": {
+    "CN": [{"start": "09:30", "end": "10:30"}, {"start": "14:00", "end": "15:00"}],
+    "US": [{"start": "23:00", "end": "01:00", "timezone": "Asia/Shanghai"}]
+  },
   "schedule": {
     "kind": "daily",
     "times": ["09:35", "14:50"],
@@ -160,7 +170,7 @@ POST /jobs/{id}/pause、/resume、/cancel 分别暂停、继续和取消。正�
 }
 ```
 
-每日每个时点只提交一次；错过多个时点时补最近一个时点。trading_only=true 时按方案市场的实际交易日过滤。用户启用配置后，NAS 自行排队预扫描，OpenClaw 使用 results 读取。接口能力更新不会改写现有定时时间或创建新监控。
+schedule 指定运行时刻，session_windows 指定各市场允许执行的范围。启用监控后由 NAS 排队执行，OpenClaw 可通过 results 读取结果。在任务启用期间，可通过 `PUT /monitors/{id}` 调整时段。
 
 固定名单监控（follow_watchlists=false）在首个后台任务解析名单时保存 targets 快照，配置接口本身不等待板块目录。任务完成或取消后，下一轮仍按该监控的定时配置计算。
 

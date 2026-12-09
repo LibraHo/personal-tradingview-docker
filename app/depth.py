@@ -63,8 +63,9 @@ class DepthFeed:
             if len(self.subscriptions) >= 4:
                 raise ValueError('最多同时订阅四只股票，关闭其他面板后约一分钟释放额度')
             session = mm.Session.RTH if self.subtype == 'TICKER' else mm.Session.ALL
-            ret, data = ctx.subscribe([symbol], [getattr(mm.SubType, self.subtype)],
-                                      subscribe_push=False, session=session)
+            options = {'subscribe_push': False}
+            if symbol.startswith('US.') or self.subtype != 'TICKER': options['session'] = session
+            ret, data = ctx.subscribe([symbol], [getattr(mm.SubType, self.subtype)], **options)
             if ret != mm.RET_OK:
                 raise ValueError('行情订阅失败：' + str(data)[:220])
             self.subscriptions[symbol] = [now, now]

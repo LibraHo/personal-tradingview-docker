@@ -154,12 +154,12 @@ class FinalCloseTests(unittest.IsolatedAsyncioTestCase):
             ('closed morning only', False, 60, cutoff, full[:2], True),
             ('preview', True, 60, cutoff, full, False),
             ('preclose', False, 60, cutoff-1, full, False),
-            ('short history', False, 59, cutoff, full, False),
+            ('short calendar window with sufficient candles', False, 59, cutoff, full, True),
             ('missing morning', False, 60, cutoff, [previous,afternoon], False),
         ]:
             with self.subTest(label=label):
                 main=SimpleNamespace(connect_db=None, read_bars=lambda *args:cached,
-                    sync_state=lambda key:(known,success,None), default_history_days=lambda *args:60,
+                    sync_state=lambda key:(known,cutoff if main.bars.await_count else success,None), default_history_days=lambda *args:60,
                     bars=AsyncMock(return_value={'bars':full,'stale':False}))
                 service=ScanService(main,None)
                 service.calendar=SimpleNamespace(days=lambda symbol:{'2026-11-13':'WHOLE',day:'WHOLE'})
@@ -206,6 +206,19 @@ class FinalCloseTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(r[-1]['confirmed']);main.bars.assert_not_called()
 
 class PersistenceTests(unittest.TestCase):
+    def test_next_session_recovers_only_confirmed_bars_from_previous_polling_window(self):
+        monitor={'id':'m','activated_at':1,'interval_seconds':900}
+        row={'symbol':'SH.516350','period':'30m'}
+        def bar(t,match):
+            return dict(time=t,close_time=t,match=match,confirmed=True,valid=True)
+        history=[bar(10,False),bar(20,True),bar(25,False),bar(27,True)]
+        self.s.record(monitor,plan(),row,history[:1],coverage_start=10,interval_window=(0,20),evaluated=history[:1])
+        for _ in range(2):
+            self.s.record(monitor,plan(),row,[],coverage_start=10,interval_window=(30,50),evaluated=history)
+        with self.db() as db:
+            events=[json.loads(r[0]) for r in db.execute('select payload from scan_events')]
+        self.assertEqual([(e['time'],e['status']) for e in events],[(20,'matched')])
+
     def setUp(self):
         self.tmp=tempfile.TemporaryDirectory();self.path=Path(self.tmp.name)/'db'
         self.s=ScanService(SimpleNamespace(connect_db=self.db),None);self.s.init()
@@ -232,6 +245,16 @@ class PersistenceTests(unittest.TestCase):
         self.s.record(m,plan(),r,values)
         new=ScanService(SimpleNamespace(connect_db=self.db),None);new.init();new.record(m,plan(),r,values)
         with self.db() as db:self.assertEqual(db.execute('SELECT COUNT(*) FROM scan_events').fetchone()[0],3)
+
+    def test_close_review_created_after_close_records_once_across_rechecks(self):
+        monitor={'id':'m','activated_at':250,'interval_seconds':30,'event_mode':'each_bar'}
+        row={'symbol':'SH.600000','period':'1d','review_close':200}
+        value=dict(time=100,close_time=200,match=True,valid=True,confirmed=True)
+        self.s.record(monitor,plan(),row,[value])
+        service=ScanService(SimpleNamespace(connect_db=self.db),None)
+        service.init()
+        service.record(monitor,plan(),row,[value])
+        with self.db() as db:self.assertEqual(db.execute('SELECT COUNT(*) FROM scan_events').fetchone()[0],1)
 
     def test_preview_confirmation_distinct(self):
         m={'id':'m','activated_at':0,'interval_seconds':30};r={'symbol':'US.AAPL','period':'1d'}

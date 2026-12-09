@@ -132,7 +132,10 @@ class AlpacaData:
     def trading_days(self, symbol):
         ticker(symbol)
         today = datetime.now(ET).date()
-        start, end = today - timedelta(days=100), today + timedelta(days=40)
+        return self.trading_days_between(symbol, today - timedelta(days=100), today + timedelta(days=40))
+
+    def trading_days_between(self, symbol, start, end):
+        ticker(symbol)
         days = {}
         for day, hours in self._sessions(start, end).items():
             if start <= day <= end:

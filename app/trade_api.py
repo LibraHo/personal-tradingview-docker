@@ -16,6 +16,7 @@ from pathlib import Path
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import FileResponse, JSONResponse, RedirectResponse
+from .entry_urls import matches_browser_origin
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, ConfigDict, Field, SecretStr
 
@@ -152,7 +153,7 @@ def create_app(data_dir=None, broker=None):
                 return JSONResponse({'detail': exc.detail}, status_code=exc.status_code)
         if not drawing_agent and not market_agent and request.method not in {'GET', 'HEAD', 'OPTIONS'}:
             origin = request.headers.get('origin', '')
-            if origin != f'https://{request.headers.get("host", "")}' or request.headers.get('sec-fetch-site') == 'cross-site':
+            if not matches_browser_origin(origin, request.headers.get('host', '')) or request.headers.get('sec-fetch-site') == 'cross-site':
                 return JSONResponse({'detail': '请从交易页面发起操作'}, status_code=403)
         public = request.url.path in {'/api/trade/auth', '/api/trade/login', '/api/trade/setup', '/health'}
         public = public or (request.url.path == '/api/market/settings/theme' and request.method in {'GET', 'PUT'})

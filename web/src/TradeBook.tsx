@@ -1,6 +1,7 @@
 import {useEffect,useRef,useState} from 'react';
-import {ArrowLeft,ArrowUpRight,Check,ChevronRight,Plus,RefreshCw,Search} from 'lucide-react';
-import type {ReviewMarket} from './reviewClient';
+import {ArrowLeft,ArrowUpRight,ChartCandlestick,Check,ChevronRight,Plus,RefreshCw,Search} from 'lucide-react';
+import {marketToday,shiftDay,type ReviewMarket} from './reviewClient';
+import FillDayChart from './FillDayChart';
 import PlanDailyHistory from './PlanDailyHistory';
 import {displayPlanPrice} from './tradePlanAnalysis';
 import {EntryForm,ExecutionForm,PlanForm,PlanSummary} from './TradeBookForms';
@@ -8,16 +9,22 @@ import {description,displayTime,ledgerRequest,ledgerSymbol,periodNames,sideNames
 import './trade-book.css';
 
 type Area='plans'|'fills'|'positions';
-type Props={market:ReviewMarket;currentSymbol:string;target:RecordTarget|null;onJournal:(kind:'day'|'week',day:string)=>void};
+type Props={market:ReviewMarket;currentSymbol:string;target:RecordTarget|null;onChart:(symbol:string)=>void;onJournal:(kind:'day'|'week',day:string)=>void};
 type Selected={kind:'plan';record:Plan}|{kind:'fill';record:Fill};
 const sectionNames={plans:'交易计划',fills:'成交档案',positions:'当前持仓'};
 const emptyBook:BookPage={plans:[],fills:[],positions:[],accounts:[],next_offset:null};
 
+function ChartButton({symbol,onChart}:{symbol:string;onChart:Props['onChart']}){
+ return <button type="button" className="book-chart-button" aria-label={`打开 ${symbol} 标的图表`} onClick={()=>onChart(symbol)}><ChartCandlestick size={15} aria-hidden="true"/>标的图表</button>;
+}
 function FillTitle({fill}:{fill:Fill}){
  return <><strong>{description(fill)}</strong><span>{sideNames[fill.side]||fill.side} {fill.qty} {unit(fill)} @ {fill.price}</span></>;
 }
 function BrokerSync({onChange}:{onChange:()=>void}){
  const [status,setStatus]=useState<SyncStatus|null>(null),[error,setError]=useState(''),[pending,setPending]=useState(false),[poll,setPoll]=useState(0);
+ const [start,setStart]=useState(''),[end,setEnd]=useState('');
+ const today=marketToday('US');
+ const lastDay=start ? [today,shiftDay(start,89)].sort()[0] : today;
  const last=useRef<string|null|undefined>(undefined),onChangeRef=useRef(onChange);
  onChangeRef.current=onChange;
  const active=status?.state==='queued'||status?.state==='running';
@@ -34,14 +41,25 @@ function BrokerSync({onChange}:{onChange:()=>void}){
   void load();const timer=window.setInterval(()=>{if(!document.hidden)void load()},active?2500:15000);
   return()=>{controller.abort();clearInterval(timer)};
  },[poll,active]);
- async function sync(){
+ async function sync(historical=false){
   setPending(true);setError('');
-  try{await ledgerRequest('US','broker/sync','POST');setStatus(old=>({...old,accounts:old?.accounts||[],interval_seconds:old?.interval_seconds||300,state:'queued'}));setPoll(n=>n+1)}
+  try{
+   const path=historical?'broker/sync?'+new URLSearchParams({start,end}):'broker/sync';
+   const result=await ledgerRequest<SyncStatus>('US',path,'POST');
+   setStatus(result);setPoll(n=>n+1);
+  }
   catch(e){setError((e as Error).message)}finally{setPending(false)}
  }
  return <div className="book-sync"><div><strong>{status?.provider==='opend'?'OpenD':status?.provider==='disabled'?'券商':status?.provider||'券商'} 自动同步</strong><small>{status?.message||({disabled:'当前未启用券商账户归档',idle:'等待首次同步',queued:'已加入同步队列',running:'正在读取券商记录',ready:'最近一次同步完成',error:'同步失败'}[status?.state||'idle'])}
   {status?.last_success&&' · '+displayTime('US',status.last_success)+' 美东'}</small>{error&&<small role="alert" className="book-warning">{error}</small>}</div>
-  <button type="button" onClick={sync} disabled={status?.state==='disabled'||pending||active}><RefreshCw size={14}/>{pending||active?'同步中…':'立即同步'}</button></div>;
+  <button type="button" onClick={()=>void sync()} disabled={status?.state==='disabled'||pending||active}><RefreshCw size={14}/>{pending||active?'同步中…':'立即同步'}</button>
+  <details className="book-sync-range"><summary>补拉历史成交</summary>
+   <form onSubmit={e=>{e.preventDefault();void sync(true)}}>
+    <label>美东起始日 <input type="date" required max={today} value={start} onChange={e=>setStart(e.target.value)}/></label>
+    <label>美东结束日 <input type="date" required min={start} max={lastDay} value={end} onChange={e=>setEnd(e.target.value)}/></label>
+    <button disabled={!start||!end||pending||active||status?.state==='disabled'}>同步所选日期</button>
+    <small>每次最多 90 天</small>
+   </form></details></div>;
 }
 
 function RelatedJournals({market,target,onJournal}:{market:ReviewMarket;target:RecordTarget;onJournal:Props['onJournal']}){
@@ -75,8 +93,8 @@ function Candidate({market,fill,id,onSaved}:{market:ReviewMarket;fill:Fill;id:st
   <button onClick={()=>void merge()} disabled={busy}>{busy?'合并中…':'确认是同一笔，合并'}</button></>}
   {error&&<p role="alert" className="review-error">{error}</p>}</div>;
 }
-function HoldingRow({holding,market}:{holding:Holding;market:ReviewMarket}){
- return <tr><td><strong>{description(holding)}</strong>{holding.kind==='option'&&<small>{holding.code}</small>}</td><td>{holding.account}</td><td>{holding.qty} {unit(holding)}</td><td>{holding.cost??'—'}</td><td>{sourceName(holding.source)}<small>{displayTime(market,holding.as_of)}</small></td></tr>;
+function HoldingRow({holding,market,onChart}:{holding:Holding;market:ReviewMarket;onChart:Props['onChart']}){
+ return <tr><td><strong>{description(holding)}</strong>{holding.kind==='option'&&<small>{holding.code}</small>}</td><td>{holding.account}</td><td>{holding.qty} {unit(holding)}</td><td>{holding.cost??'—'}</td><td>{sourceName(holding.source)}<small>{displayTime(market,holding.as_of)}</small></td><td><ChartButton symbol={holding.symbol} onChart={onChart}/></td></tr>;
 }
 function PlanFillManager({market,plan,onChange,openRecord}:{market:ReviewMarket;plan:Plan;onChange:()=>void;openRecord:(target:RecordTarget)=>void}){
  const [fills,setFills]=useState<Fill[]>([]),[selected,setSelected]=useState(''),[busy,setBusy]=useState(false),[error,setError]=useState('');
@@ -121,7 +139,7 @@ function mergeRows<T extends {id:string}>(existing:T[],page:T[]){
  const rows=new Map(existing.map(r=>[r.id,r]));
  page.forEach(r=>rows.set(r.id,r));return [...rows.values()];
 }
-export default function TradeBook({market,currentSymbol,target,onJournal}:Props){
+export default function TradeBook({market,currentSymbol,target,onChart,onJournal}:Props){
  const [area,setArea]=useState<Area>(market==='CN'?'plans':'fills'),[selection,select]=useState<RecordTarget|null>(target);
  const [detail,setDetail]=useState<Selected|null>(null),[detailError,setDetailError]=useState(''),[form,setForm]=useState<'plan'|'fill'|'holding'|'review'|null>(null);
  const [book,setBook]=useState<BookPage>(emptyBook),[error,setError]=useState(''),[notice,setNotice]=useState(''),[loading,setLoading]=useState(false);
@@ -136,12 +154,13 @@ export default function TradeBook({market,currentSymbol,target,onJournal}:Props)
   const ctl=new AbortController();setLoading(true);setError('');
   const query=new URLSearchParams({limit:'100',offset:String(offset)});
   if(symbol)query.set('symbol',symbol);
+  if(asset!=='all')query.set('kind',asset);
   ledgerRequest<BookPage>(market,'book?'+query,'GET',undefined,ctl.signal).then(page=>{
    if(ctl.signal.aborted)return;
    setBook(prev=>offset?{...page,plans:mergeRows(prev.plans,page.plans),fills:mergeRows(prev.fills,page.fills)}:page);
   }).catch(e=>{if(!ctl.signal.aborted)setError((e as Error).message)}).finally(()=>{if(!ctl.signal.aborted)setLoading(false)});
   return()=>ctl.abort();
- },[market,reload,offset,symbol]);
+ },[market,reload,offset,symbol,asset]);
  useEffect(()=>{
   if(!selection){setDetail(null);setDetailError('');return}
   const ctl=new AbortController();setDetailError('');
@@ -189,18 +208,18 @@ export default function TradeBook({market,currentSymbol,target,onJournal}:Props)
     catch(e){setError((e as Error).message)}
    }}><input aria-label="按标的代码筛选档案" value={search} onChange={e=>setSearch(e.target.value)} placeholder={market==='CN'?'标的代码，如 600519':'标的代码，如 AAPL'}/><button aria-label="查询标的"><Search size={15}/></button>
     {symbol&&<button type="button" onClick={()=>{setSearch('');setSymbol('');setBook(emptyBook);refresh()}}>全部标的</button>}</form>
-    {area!=='plans'&&<select aria-label="筛选证券类型" value={asset} onChange={e=>setAsset(e.target.value)}><option value="all">正股和期权</option><option value="stock">正股 / ETF</option><option value="option">期权</option></select>}
+    {area!=='plans'&&<select aria-label="筛选证券类型" value={asset} onChange={e=>{setOffset(0);setBook(emptyBook);setAsset(e.target.value)}}><option value="all">正股和期权</option><option value="stock">正股 / ETF</option><option value="option">期权</option></select>}
     <button className="review-primary" onClick={newEntry}><Plus size={15}/>{area==='plans'?'新建计划':area==='fills'?'手动补录成交':'手动更新持仓'}</button>
    </div>
-   {area==='plans'&&<div className="book-rows">{book.plans.map(p=><button key={p.id} className="book-list-row" onClick={()=>openRecord({kind:'plan',id:p.id,symbol:p.symbol})}>
+   {area==='plans'&&<div className="book-rows">{book.plans.map(p=><div key={p.id} className="book-record-row"><button className="book-list-row" onClick={()=>openRecord({kind:'plan',id:p.id,symbol:p.symbol})}>
     <span><strong>{p.symbol}</strong><small>{periodNames[p.period]} · {sideNames[p.side]} · {displayTime(market,p.updated_at)}</small></span>
-    <span>{p.details?.title||p.trigger}<small>仓位 {p.size||'待定'} · 防守 {p.stop==null?'待定':displayPlanPrice(p.stop)}</small></span><span>{statusNames[p.status]}</span><ChevronRight size={15}/></button>)}</div>}
-   {area==='fills'&&<div className="book-rows">{visibleFills.map(f=><button key={f.id} className="book-list-row" onClick={()=>openRecord({kind:'fill',id:f.id,symbol:f.symbol})}>
+    <span>{p.details?.title||p.trigger}<small>仓位 {p.size||'待定'} · 防守 {p.stop==null?'待定':displayPlanPrice(p.stop)}</small></span><span>{statusNames[p.status]}</span><ChevronRight size={15}/></button><ChartButton symbol={p.symbol} onChart={onChart}/></div>)}</div>}
+   {area==='fills'&&<div className="book-rows">{visibleFills.map(f=><div key={f.id} className="book-record-row"><button className="book-list-row" onClick={()=>openRecord({kind:'fill',id:f.id,symbol:f.symbol})}>
     <span><strong>{description(f)}</strong><small>{displayTime(market,f.at)} · {f.account}</small></span>
     <span>{sideNames[f.side]||f.side} {f.qty} {unit(f)} @ {f.price}<small>{sourceName(f.source)}{f.candidate_ids?.length?' · 有待核对成交':''}</small></span>
-    <span>{f.broker_status==='CANCELLED'?'券商已撤销':f.review?'已复盘':'待复盘'}</span><ChevronRight size={15}/></button>)}</div>}
+    <span>{f.broker_status==='CANCELLED'?'券商已撤销':f.review?'已复盘':'待复盘'}</span><ChevronRight size={15}/></button><ChartButton symbol={f.symbol} onChart={onChart}/></div>)}</div>}
    {area==='positions'&&<>
-    {visiblePositions.length>0&&<div className="book-table"><table><thead><tr><th>股票 / 合约</th><th>账户</th><th>数量</th><th>成本</th><th>来源 / 时间</th></tr></thead><tbody>{visiblePositions.map(p=><HoldingRow key={p.account+'|'+p.code} market={market} holding={p}/>)}</tbody></table></div>}
+    {visiblePositions.length>0&&<div className="book-table"><table className="market-table book-positions"><thead><tr><th>股票 / 合约</th><th>账户</th><th>数量</th><th>成本</th><th>来源 / 时间</th><th>行情</th></tr></thead><tbody>{visiblePositions.map(p=><HoldingRow key={p.account+'|'+p.code} market={market} holding={p} onChart={onChart}/>)}</tbody></table></div>}
     {book.accounts?.map(a=><small className="book-snapshot" key={a.account}>{a.account} · {a.complete?'完整持仓':'局部持仓更新'} · {displayTime(market,a.as_of)}</small>)}
    </>}
    {!error&&!loading&&((area==='plans'&&!book.plans.length)||(area==='fills'&&!visibleFills.length)||(area==='positions'&&!visiblePositions.length))&&<p className="review-empty">{symbol?'此标的暂无对应记录':area==='plans'?'暂无交易计划':area==='fills'?'暂无对应成交':'暂无对应持仓'}</p>}
@@ -211,16 +230,17 @@ export default function TradeBook({market,currentSymbol,target,onJournal}:Props)
   {detailError&&isDetail&&<p className="review-error" role="alert">{detailError}</p>}
   {isDetail&&!detail&&!detailError&&<p className="review-loading" role="status">读取记录…</p>}
   {plan&&!form&&<article className="book-detail">
-   <header><div><h3>{plan.symbol} · {sideNames[plan.side]}计划</h3><small>{periodNames[plan.period]} · {statusNames[plan.status]} · 制定于 {displayTime(market,plan.created_at)}</small></div><div className="book-plan-actions"><button onClick={()=>setForm('plan')}>修订计划</button><button disabled={planBusy} onClick={()=>void removePlan(plan)}>删除计划</button></div></header>
+   <header><div><h3>{plan.symbol} · {sideNames[plan.side]}计划</h3><small>{periodNames[plan.period]} · {statusNames[plan.status]} · 制定于 {displayTime(market,plan.created_at)}</small></div><div className="book-plan-actions"><ChartButton symbol={plan.symbol} onChart={onChart}/><button onClick={()=>setForm('plan')}>修订计划</button><button disabled={planBusy} onClick={()=>void removePlan(plan)}>删除计划</button></div></header>
    <PlanSummary plan={plan}/>
    <PlanDailyHistory key={market+plan.id+reload} market={market} id={plan.id} period={plan.details?.tracking_period}/>
    {plan.history?.length>0&&<details><summary>计划版本（{plan.history.length}）</summary>{plan.history.map(v=><section className="book-version" key={v.revision}><strong>版本 {v.revision} · {displayTime(market,v.updated_at)}</strong><PlanSummary plan={v}/></section>)}</details>}
    <PlanFillManager market={market} plan={plan} onChange={refresh} openRecord={openRecord}/>
   </article>}
   {fill&&!form&&<article className="book-detail">
-   <header><div><h3>{description(fill)}</h3><small>{displayTime(market,fill.at)} · {sourceName(fill.source)} · {fill.account}</small></div><button className="review-primary" onClick={()=>setForm('review')}>{fill.review?'修改复盘':'写逐笔复盘'}</button></header>
+   <header><div><h3>{description(fill)}</h3><small>{displayTime(market,fill.at)} · {sourceName(fill.source)} · {fill.account}</small></div><div className="book-actions"><ChartButton symbol={fill.symbol} onChart={onChart}/><button className="review-primary" onClick={()=>setForm('review')}>{fill.review?'修改复盘':'写逐笔复盘'}</button></div></header>
    <dl className="book-metrics"><div><dt>方向 / 数量</dt><dd>{sideNames[fill.side]||fill.side} {fill.qty} {unit(fill)}</dd></div><div><dt>成交价</dt><dd>{fill.price}</dd></div><div><dt>券商成交编号</dt><dd>{fill.broker_id||'待补充'}</dd></div>
     {fill.kind==='option'&&<div><dt>合约代码</dt><dd>{fill.code}</dd></div>}{fill.broker_status&&fill.broker_status!=='OK'&&<div><dt>券商状态</dt><dd>{fill.broker_status==='CANCELLED'?'券商已撤销':fill.broker_status==='CHANGED'?'券商已更正':fill.broker_status}</dd></div>}</dl>
+   <FillDayChart key={fill.id} fill={fill} market={market}/>
    <h3>成交时的交易计划</h3>{fill.plan_snapshot?<PlanSummary plan={fill.plan_snapshot}/>:<p className="review-muted">{fill.plan_id?'复盘补关联 · 成交时没有生效的计划版本':'未关联计划'}</p>}
    {fill.plan_id&&<button onClick={()=>openRecord({kind:'plan',id:fill.plan_id!})}>查看完整计划<ArrowUpRight size={13}/></button>}
    {fill.review&&<><h3>逐笔复盘</h3><dl className="book-metrics"><div><dt>计划执行</dt><dd>{fill.review.execution}</dd></div><div><dt>执行质量</dt><dd>{fill.review.quality}</dd></div></dl><p className="book-note">{fill.review.note}</p>

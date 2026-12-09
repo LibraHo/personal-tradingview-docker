@@ -4,11 +4,13 @@ import hashlib
 import json
 import secrets
 import time
-from typing import Literal
+from typing import Annotated, Literal
 from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request, Response
 from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
+from .entry_urls import event_chart_url
 from .scan_service import JobConflict, dump, uid
+from .monitor_validity import MAX_EXPIRY, normalize_validity, validity_status, stop_monitor
 
 
 class Operand(BaseModel):
@@ -75,7 +77,25 @@ class LimitBoardSnapshot(BaseModel):
     error: str | None = None
 
 
+class IndefiniteValidity(BaseModel):
+    model_config = ConfigDict(extra='forbid')
+    mode: Literal['always','once']
+
+
+class UntilValidity(BaseModel):
+    model_config = ConfigDict(extra='forbid')
+    mode: Literal['until']
+    expires_at: int = Field(strict=True,gt=0,le=MAX_EXPIRY,description='截止时刻（UTC Unix 整数秒）。自该秒起停止盯盘。')
+
+
+MonitorValidity = Annotated[IndefiniteValidity | UntilValidity, Field(discriminator='mode')]
+
+
 class StockWatch(BaseModel):
+    validity: MonitorValidity = Field(default_factory=lambda: IndefiniteValidity(mode='always'),description='默认一直有效。once 在首次命中时失效，until 在截止时刻失效。')
+    session_windows: dict | None = None
+    schedule: dict | None = None
+    push_channel_ids: list[str] | None = Field(default=None,max_length=100)
     request_id: str = Field(pattern=r'^[a-f0-9]{32}$')
     symbol: str = Field(min_length=4,max_length=32)
     plan: Plan
@@ -84,6 +104,9 @@ class StockWatch(BaseModel):
 
 
 class Monitor(BaseModel):
+    validity: MonitorValidity = Field(default_factory=lambda: IndefiniteValidity(mode='always'),description='默认一直有效。once 在首次命中时失效，until 在截止时刻失效。')
+    session_windows: dict | None = None
+    push_channel_ids: list[str] | None = Field(default=None,max_length=100)
     plan_id: str
     name: str = '后台监控'
     interval_seconds: int = Field(default=120,ge=30,le=86400)
@@ -93,6 +116,10 @@ class Monitor(BaseModel):
     enabled: bool = True
     event_mode: str = "on_enter"
     schedule: dict | None = None
+
+
+class CreateMonitor(Monitor):
+    request_id: str | None = Field(default=None,pattern=r'^[a-f0-9]{32}$')
 
 API_SCOPES = {'read', 'manage', 'tokens', 'review:read', 'review:write'}
 bearer = HTTPBearer(auto_error=False)
@@ -195,10 +222,10 @@ def install(app, service):
 
     @both('/jobs',['GET'])
     async def jobs(market:str='', plan_id:str='', status:str='', limit:int=Query(default=100,ge=1,le=100),
-                   cursor:str|None=Query(default=None,max_length=256)):
+                   cursor:str|None=Query(default=None,max_length=256), include_mixed:bool=False, monitor_id:str=Query(default='',max_length=128)):
         if market not in ('', 'CN', 'US'):
             raise HTTPException(422, '市场须为 CN 或 US')
-        rows=await invoke(asyncio.to_thread, service.job_summaries, market, plan_id, status, limit+1, cursor)
+        rows=await invoke(asyncio.to_thread, service.job_summaries, market, plan_id, status, limit+1, cursor, include_mixed, monitor_id)
         items=rows[:limit]
         next_cursor=None
         if len(rows)>limit and items:
@@ -222,6 +249,8 @@ def install(app, service):
     @both('/jobs/{ident}',['GET'])
     async def job(ident:str, summary:bool=False):
         value = await invoke(asyncio.to_thread, service.job_view, ident)
+        if not summary and value.get('monitor_id'):
+            value['push_audit'] = await invoke(asyncio.to_thread, service.push_audit, value)
         if summary:
             value = {key: item for key, item in value.items() if key not in ('results', 'targets', 'monitor_snapshot', 'scope_snapshot')}
         return value
@@ -246,18 +275,49 @@ def install(app, service):
     async def resume(ident:str):
         return await invoke(service.control, ident, 'resume')
 
+    from .notifications import Notifications
+    notification_service = Notifications(service.db)
+
+    def monitor_rows(ident=None):
+        rows=notification_service.monitor_routes(ident)
+        workspace={}
+        if any(r.get('enabled') and not r['plan'].get('scope',{}).get('market') and
+               r['plan'].get('scope',{}).get('kind') not in ('symbols','members') for r in rows):
+            with service.db() as db:
+                saved=db.execute("SELECT value FROM settings WHERE key='workspace'").fetchone()
+            workspace=json.loads(saved[0]) if saved else {}
+        now=time.time()
+        for row in rows:
+            row['validity'] = normalize_validity(row.get('validity'))
+            row['validity_status'] = validity_status(row, now)
+            if row['validity_status'] != 'active':
+                stop_monitor(row)
+            row['schedule_state']=service.schedule_state(row,now,workspace)
+        return rows
+
+    @both('/push-profiles',['GET'])
+    def push_profiles():
+        return {'items':notification_service.profile_choices()}
+
     @both('/stock-watches',['POST'])
     async def create_stock_watch(body:StockWatch):
-        return await invoke(asyncio.to_thread, service.create_stock_watch, body.model_dump())
+        monitor = await invoke(asyncio.to_thread, service.create_stock_watch, body.model_dump())
+        return get_monitor(monitor['id'])
 
     @both('/monitors',['GET'])
-    def monitors():return {'items':service.list('monitors')}
+    def monitors():
+        return {'items':monitor_rows()}
 
     @both('/monitors',['POST'])
-    async def monitor(body:Monitor):return await invoke(service.create_monitor,body.model_dump())
+    async def monitor(body:CreateMonitor):
+        monitor = await invoke(service.create_monitor,body.model_dump())
+        return get_monitor(monitor['id'])
 
     @both('/monitors/{ident}',['GET'])
-    async def get_monitor(ident:str):return await invoke(service.get,'monitors',ident)
+    def get_monitor(ident:str):
+        rows = monitor_rows(ident)
+        if not rows:raise HTTPException(404,'记录不存在')
+        return rows[0]
 
     @both('/monitors/{ident}',['PUT'])
     async def update_monitor(ident:str, body:dict):
@@ -271,14 +331,23 @@ def install(app, service):
             validated=Monitor(**values).model_dump()
         except ValueError as error:
             raise HTTPException(422,str(error)) from error
-        return await invoke(service.update_monitor,ident,validated,set(body))
+        await invoke(service.update_monitor,ident,validated,set(body))
+        return get_monitor(ident)
+
+    @both('/monitors/{ident}',['DELETE'])
+    async def delete_monitor(ident:str):
+        return await invoke(service.delete_monitor,ident)
 
     @both('/monitors/{ident}/{action}',['POST'])
     async def monitor_action(ident:str,action:str):
         if action not in ('start','pause'):raise HTTPException(422,'操作须为 start 或 pause')
-        m=await invoke(service.get,'monitors',ident);m['enabled']=action=='start';m['next_run']=0
-        m['force_run']=action=='start'
-        return service.put('monitors',m)
+        try:
+            found=service.set_monitor_flags(ident,enabled=action=='start',next_run=0,force_run=action=='start')
+        except JobConflict as error:
+            raise HTTPException(409,str(error)) from error
+        if not found:
+            raise HTTPException(404,'记录不存在')
+        return get_monitor(ident)
 
     @both('/events',['GET'])
     def events(after:int=0,limit:int=100,monitor_id:str='',symbol:str='',confirmation:str='',market:str='',period:str='',plan_id:str=''):
@@ -294,6 +363,9 @@ def install(app, service):
         with service.db() as db:
             rows=db.execute('SELECT cursor,payload FROM scan_events WHERE '+' AND '.join(clauses)+' ORDER BY cursor LIMIT ?',(*params,limit+1)).fetchall()
         items=[{**json.loads(r[1]),'cursor':r[0]} for r in rows[:limit]]
+        for item in items:
+            if item.get('symbol') and item.get('period'):
+                item['chart_url'] = event_chart_url(item['symbol'],item['period'],item.get('session_mode'))
         return {'items':items,'next_cursor':items[-1]['cursor'] if items else after,'has_more':len(rows)>limit}
 
     @both('/health',['GET'])

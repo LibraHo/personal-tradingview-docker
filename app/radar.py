@@ -3,7 +3,7 @@ import asyncio
 import json
 import math
 import re
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta
 import time
 from zoneinfo import ZoneInfo
 
@@ -183,25 +183,27 @@ class Radar:
         return self.cached(f'emotion:{market}:{symbol}', 60, fetch)
 
 
-    def trading_days(self, symbol):
+    def trading_days(self, symbol, start=None, end=None):
         market = 'US' if symbol.startswith('US.') else 'CN'
-        today = datetime.now(ZoneInfo('America/New_York' if market == 'US' else 'Asia/Shanghai')).date()
+        if start is None or end is None:
+            today = datetime.now(ZoneInfo('America/New_York' if market == 'US' else 'Asia/Shanghai')).date()
+            start, end = today-timedelta(days=100), today+timedelta(days=40)
 
         def fetch():
-            # TradeDateMarket uses CN, unlike the OpenD plate API.
-            rows, = self.call('request_trading_days', market=market,
-                              start=str(today-timedelta(days=100)), end=str(today+timedelta(days=40)))
+            rows, = self.call('request_trading_days', market=market, start=str(start), end=str(end))
             return {'days': {r['time']: r['trade_date_type'] for r in rows}}
 
-        result = self.cached(f'calendar:{market}:{today}', 21600, fetch)
+        result = self.cached(f'calendar:{market}:{start}:{end}', 21600, fetch)
         if result.get('stale'):
             raise ValueError('交易日历失效：' + result.get('error', ''))
         return result['days']
 
+    trading_days_between = trading_days
+
 
 def bind_opend_radar(bridge, connect_db):
     radar = Radar(bridge, connect_db)
-    for feature in ('catalog', 'members', 'heatmap', 'emotion', 'trading_days'):
+    for feature in ('catalog', 'members', 'heatmap', 'emotion', 'trading_days', 'trading_days_between'):
         setattr(bridge, feature, getattr(radar, feature))
     return radar
 
@@ -267,6 +269,38 @@ def install(app, bridge, connect_db, external=None, opend_radar=None):
             raise HTTPException(422, str(exc)) from exc
         except Exception as exc:
             raise HTTPException(503, f'板块数据暂不可用：{exc}') from exc
+
+    @app.get('/api/chart/time-grid')
+    async def time_grid(symbol: str, period: str, mode: str, day: date, label: str = 'start'):
+        from .chart_projection import chart_grid
+        from .opend_market import PERIODS
+        if (not SYMBOL.fullmatch(symbol) or period not in PERIODS or mode not in ('regular', 'extended', 'all')
+                or label not in ('start', 'end', 'date') or not 1970 <= day.year < 2100):
+            raise HTTPException(422, '图表时间轴参数无效')
+        market = 'US' if symbol.startswith('US.') else 'CN'
+        provider = select_feed(external, symbol, 'trading_days').provider if external is not None else radar
+        ranged = getattr(provider, 'trading_days_between', None)
+        if ranged:
+            # Bound vendor requests. Reuse the same calendar cache across symbols and chart periods.
+            start = day.replace(day=1)
+            end = start + timedelta(days=365 if period in ('1d', '1w', '1mo', '240m') else 90)
+            try:
+                days = await invoke(ranged, symbol, start, end)
+            except HTTPException:
+                # Some feeds have only published the current year. Retain its confirmed sessions.
+                year_end = date(start.year, 12, 31)
+                if end <= year_end:
+                    raise
+                days = await invoke(ranged, symbol, start, year_end)
+        else:
+            days = await invoke(radar.trading_days, symbol)
+            if day < datetime.now(ZoneInfo('America/New_York' if market == 'US' else 'Asia/Shanghai')).date() - timedelta(days=100):
+                days = {}
+        if mode == 'all' and external is not None:
+            history = select_feed(external, symbol, 'history').provider
+            if getattr(history, 'overnight', True) is False:
+                mode = 'extended'
+        return {'times': chart_grid(days, market, period, mode, label, day)}
 
     @app.get('/api/radar/catalog')
     async def catalog(market: str = 'CN', kind: str = 'industry'):

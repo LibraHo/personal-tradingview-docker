@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+from html import escape
 from inspect import signature
 import json
 import math
@@ -16,6 +17,7 @@ from contextvars import ContextVar
 from functools import wraps
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from urllib.parse import urlsplit
 from zoneinfo import ZoneInfo
 from typing import Literal
 
@@ -30,8 +32,10 @@ from .indicators import calculate, check_inputs
 from .python_indicator_worker import validate_code, validate_inputs
 from .opend_market import PERIODS, OpenDMarket, frame_to_bars, opend_kline, period_from_push, push_matches, subscription_key
 from . import drawing_api
+from .entry_urls import https_origin
 from .stock_search import maintain_directory
 from .opening_range import range_times, select_opening_range
+from .capital_flow import CapitalFlowService
 
 ET = ZoneInfo('America/New_York')
 CN_TZ = ZoneInfo('Asia/Shanghai')
@@ -58,7 +62,9 @@ def default_history_days(period, symbol=''):
         return max(DEFAULT_DAYS, CN_VOLUME_HISTORY_DAYS)
     if symbol.startswith(('SH.', 'SZ.')) and period == '240m':
         return DAILY_HISTORY_DAYS
-    if period in {'120m', '240m'}:
+    # Five calendar days can hold only 24 mainland 30-minute candles after a
+    # weekend. Both the chart and scanner need history before the crossover.
+    if period in {'15m', '30m', '60m', '120m', '240m'}:
         return min(RETENTION_DAYS, max(DEFAULT_DAYS, 30))
     return {'1d':DAILY_HISTORY_DAYS,'1w':WEEKLY_HISTORY_DAYS,'1mo':MONTHLY_HISTORY_DAYS}.get(period,DEFAULT_DAYS)
 
@@ -141,9 +147,12 @@ def prune_cache():
         db.execute("DELETE FROM bars WHERE (period = '1d' OR (period='240m' AND (symbol GLOB 'SH.*' OR symbol GLOB 'SZ.*'))) AND time < ?", (daily_cutoff,))
 
 
-def validate(symbol, period, mode):
+def validate(symbol, period, mode, *, fill_history=False):
     symbol = symbol.upper()
-    if not SYMBOL_RE.fullmatch(symbol):
+    # Archived instruments can include class shares and dated option contracts.
+    archived = fill_history and re.fullmatch(
+        r'(?:US\.[A-Z][A-Z0-9.\-]{0,15}(?:\d{6}[CP]\d{1,10})?|(?:SH|SZ)\.\d{8}|BJ\.\d{6})', symbol)
+    if not SYMBOL_RE.fullmatch(symbol) and not archived:
         raise ValueError('股票代码应为 US.AAPL、SH.600519 或 SZ.000001 格式')
     if period not in PERIODS or mode not in MODES:
         raise ValueError('不支持的周期或时段')
@@ -170,11 +179,16 @@ def session_fields(ts, symbol='US.AAPL'):
     return session, str(dt.date()), str(trade)
 
 
-def row_to_bar(row):
+def row_to_bar(row, include_observation=False):
     d = dict(row)
     extra = d.pop('extra_fields', None)
     if extra:
-        d['fields'] = json.loads(extra)
+        fields = json.loads(extra)
+        observed=fields.pop('_observed_at', None)
+        if include_observation and observed is not None:
+            d['observed_at']=observed
+        if fields:
+            d['fields'] = fields
     scope = d.pop('scope', None) or scope_for(d['symbol'], d['period'])
     sources, d['adjustment'], _ = scope.split('/')
     d['provider'] = d.pop('origin', None) or d.get('provider') or sources.split('~')[0]
@@ -194,20 +208,30 @@ def save_bars(key, bars):
     if not bars:
         return
     scope = scope_for(*key[:2])
+    tail_times = set(sorted(b['time'] for b in bars)[-8:])
+    def extra_fields(bar):
+        fields = dict(bar.get('fields') or {})
+        if bar['time'] in tail_times and bar.get('observed_at'):
+            fields['_observed_at'] = bar['observed_at']
+        return json.dumps(fields,allow_nan=False) if fields else None
     with connect_db() as db:
         db.executemany('''INSERT INTO bars VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)
             ON CONFLICT(scope,symbol,period,mode,time) DO UPDATE SET
             open=excluded.open,high=excluded.high,low=excluded.low,close=excluded.close,
             volume=excluded.volume,turnover=excluded.turnover,extra_fields=excluded.extra_fields,origin=excluded.origin''',
             [(scope, *key, b['time'], b['open'], b['high'], b['low'], b['close'], b['volume'], b['turnover'],
-              json.dumps(b['fields'], allow_nan=False) if b.get('fields') else None, b.get('provider') or scope.split('/')[0].split('~')[0]) for b in bars])
+              extra_fields(b), b.get('provider') or scope.split('/')[0].split('~')[0]) for b in bars])
 
 
-def read_bars(key, days, limit):
+def read_bars(key, days, limit, *, include_observation=False):
     since = int((datetime.now(ET) - timedelta(days=days)).timestamp())
     with connect_db() as db:
         rows = db.execute('SELECT * FROM bars WHERE scope=? AND symbol=? AND period=? AND mode=? AND time>=? ORDER BY time DESC LIMIT ?', (scope_for(*key[:2]), *key, since, limit)).fetchall()
-    return [row_to_bar(r) for r in reversed(rows)]
+    return [row_to_bar(r,include_observation) for r in reversed(rows)]
+
+
+def read_scan_bars(key, days, limit):
+    return read_bars(key,days,limit,include_observation=True)
 
 
 def sync_state(key):
@@ -295,6 +319,7 @@ def on_provider_bars(key, bars):
 from .radar import bind_opend_radar
 from .market_analytics import EastmoneyLimits
 bridge = Bridge()
+capital_service = CapitalFlowService(bridge, connect_db)
 opend_radar = bind_opend_radar(bridge, connect_db)
 market_data = MarketRoutes(os.getenv('MARKET_DATA_PROVIDER','opend'), os.getenv('MARKET_DATA_ADJUSTMENT','qfq').lower(),
                            json.loads(os.getenv('MARKET_DATA_ROUTES','{}')),
@@ -572,9 +597,10 @@ def cache_status(symbol: str | None = None):
 
 
 @app.get('/api/trading-config')
-def trading_config():
-    url = os.getenv('TRADING_URL', '')
-    return {'url': url if url.startswith('https://') else None}
+def trading_config(request: Request):
+    lan = https_origin('TRADING_URL')
+    origin = lan if lan and urlsplit(lan).hostname == request.url.hostname else https_origin('PUBLIC_TRADING_URL')
+    return {'url': origin + '/trade' if origin else None}
 
 
 @app.get('/api/depth')
@@ -601,6 +627,27 @@ def order_flow(symbol: str):
         raise HTTPException(400, str(exc))
     except Exception:
         raise HTTPException(503, '逐笔行情连接异常')
+
+
+@app.get('/api/capital-flow')
+def capital_flow(symbol: str, cycle: str = 'intraday'):
+    try:
+        return capital_service.flow(symbol, cycle)
+    except ValueError as exc:
+        raise HTTPException(400, str(exc))
+    except Exception:
+        raise HTTPException(503, 'OpenD 资金流读取失败，请检查连接与行情权限')
+
+
+@app.get('/api/classified-vwap')
+def classified_vwap(symbol: str, small: float | None = None, medium: float | None = None,
+                    large: float | None = None, direction: str = 'all'):
+    try:
+        return capital_service.vwap(symbol, small, medium, large, direction)
+    except ValueError as exc:
+        raise HTTPException(400, str(exc))
+    except Exception:
+        raise HTTPException(503, 'OpenD 分类 VWAP 读取失败，请检查逐笔权限与数据存储')
 
 
 @app.get('/api/option-profile')
@@ -721,6 +768,20 @@ async def refresh_history(key, days, force=False):
         return None
 
 
+@scoped
+async def scan_tail(symbol,period,mode,days):
+    """Refresh only the scanner's missing tail and return the rows actually observed."""
+    key=validate(symbol,period,mode)
+    started=time.monotonic()
+    async with fetch_locks.setdefault(key,asyncio.Lock()):
+        if last_fetch.get(cache_key(key),0)<started:
+            count=await asyncio.to_thread(market_data.history,key,days)
+            if count:
+                await asyncio.to_thread(save_sync_state,key,days)
+                last_fetch[cache_key(key)]=time.monotonic()
+        return {'bars':await asyncio.to_thread(read_scan_bars,key,days,10000)}
+
+
 async def actual_price_bars(*args, **kwargs):
     # Plan levels and execution deviation limits are denominated in actual prices.
     with market_data.for_market(args[0] if args else kwargs['symbol']).using_adjustment('none'):
@@ -775,7 +836,7 @@ def remember_history_window(key, start, end):
 @scoped
 async def bars_window(symbol: str, period: str, mode: str, start: int, end: int, adjustment: Literal['none'] | None = None):
     try:
-        key = validate(symbol, period, mode)
+        key = validate(symbol, period, mode, fill_history=True)
     except ValueError as exc:
         raise HTTPException(400, str(exc))
     if start >= end or end-start > 31*86400 or end > time.time()+86400 or start < time.time()-max(HISTORY_LOOKBACK_DAYS,retention_days(period, symbol))*86400:
@@ -800,6 +861,11 @@ async def bars_window(symbol: str, period: str, mode: str, start: int, end: int,
 @app.get('/api/bars/older')
 @scoped
 async def older_bars(symbol: str, period: str, mode: str, before: int, limit: int = 1000, adjustment: Literal['none'] | None = None):
+    return await older_history_page(symbol,period,mode,before,limit)
+
+
+@scoped
+async def older_history_page(symbol,period,mode,before,limit, *, scan=False, expansion=1):
     try:
         key = validate(symbol, period, mode)
     except ValueError as exc:
@@ -815,7 +881,7 @@ async def older_bars(symbol: str, period: str, mode: str, before: int, limit: in
         # An isolated old date window is not proof that the gap before the
         # current viewport was fetched. Reuse only verified adjacent coverage.
         with connect_db() as db:
-            coverage=db.execute('SELECT start FROM history_windows WHERE scope=? AND symbol=? AND period=? AND mode=? AND start<? AND end>=? AND checked>? ORDER BY start LIMIT 1',(scope_for(*key[:2]),*key,before,before-1,time.time()-86400)).fetchone()
+            coverage=db.execute('SELECT start FROM history_windows WHERE scope=? AND symbol=? AND period=? AND mode=? AND start<? AND end>=? AND checked>? ORDER BY start LIMIT 1',(scope_for(*key[:2]),*key,before,before-1,0 if scan else time.time()-86400)).fetchone()
         if coverage:
             cached=await asyncio.to_thread(read_bars_before,key,before,limit)
             cached=[b for b in cached if b['time']>=coverage['start']]
@@ -824,6 +890,14 @@ async def older_bars(symbol: str, period: str, mode: str, before: int, limit: in
         zone = ET if key[0].startswith('US.') else CN_TZ
         end_date = datetime.fromtimestamp(before, zone).date()
         window_days = 1825 if period == '1mo' else 730 if period == '1w' else 365 if period == '1d' else 3 if period == '1m' else 10 if period == '5m' else 21 if period == '15m' else 35
+        if scan:
+            if period.endswith('m'):
+                minutes=(390 if mode=='regular' else 960 if mode=='extended' else 1440) if symbol.startswith('US.') else 240
+                per_session=max(1,minutes//int(period[:-1]))
+                window_days=math.ceil(limit/per_session*7/5)+2
+            else:
+                window_days=math.ceil(limit*{'1d':1.5,'1w':7,'1mo':31}[period])+2
+        window_days=min(window_days*expansion,max(1,(before-cutoff)//86400+1))
         start_date = end_date - timedelta(days=window_days)
         try:
             await asyncio.to_thread(market_data.history, key, window_days, end_date)
@@ -1202,8 +1276,8 @@ if STATIC.exists():
 def frontend(path: str):
     if not STATIC.exists():
         raise HTTPException(404, '前端尚未构建')
-    if path.rstrip('/') == 'chart':
-        html = (STATIC / 'index.html').read_text(encoding='utf-8')
-        return HTMLResponse(html.replace('<html ', '<html data-market-entry="public" ', 1),
-                            headers={'Cache-Control':'no-store, max-age=0'})
-    return FileResponse(STATIC / 'index.html', headers={'Cache-Control': 'no-store, max-age=0'})
+    html = (STATIC / 'index.html').read_text(encoding='utf-8')
+    entry = ('<html data-market-entry="public" '
+             f'data-lan-origin="{escape(https_origin("TRADING_URL"))}" '
+             f'data-public-origin="{escape(https_origin("PUBLIC_TRADING_URL"))}" ')
+    return HTMLResponse(html.replace('<html ', entry, 1), headers={'Cache-Control':'no-store, max-age=0'})

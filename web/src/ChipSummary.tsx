@@ -33,9 +33,9 @@ export default function ChipSummary({market}: {market: 'CN' | 'US'}) {
     {error ? <p role="alert">{error} <button onClick={() => setAttempt(n => n + 1)}>重试</button></p>
       : !page ? <p role="status">读取中…</p>
       : <><p>{page.provider} · 当前快照，仅用于查看当次查询结果。</p>
-        {page.rows.length ? <table><thead><tr><th>证券</th><th>获利比例</th><th>筹码区间重合度</th></tr></thead>
+        {page.rows.length ? <div className="market-table-scroll"><table className="market-table chip-snapshot"><thead><tr><th>证券</th><th>获利比例</th><th>筹码区间重合度</th></tr></thead>
           <tbody>{page.rows.map(row => <tr key={row.symbol}><td>{row.symbol}</td>
-            <td>{percent(row.profit_ratio)}</td><td>{percent(row.interval_overlap)}</td></tr>)}</tbody></table>
+            <td>{percent(row.profit_ratio)}</td><td>{percent(row.interval_overlap)}</td></tr>)}</tbody></table></div>
           : <p>当前页没有筹码记录</p>}
         <button disabled={offset === 0} onClick={() => setOffset(Math.max(0, offset - PAGE_SIZE))}>上一页</button>
         <button disabled={offset + PAGE_SIZE >= page.total} onClick={() => setOffset(offset + PAGE_SIZE)}>下一页</button>

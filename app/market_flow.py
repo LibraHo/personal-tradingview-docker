@@ -39,6 +39,10 @@ def ticker_rows(ctx, symbol):
         price, volume = float(row['price']), float(row['volume'])
         if not (math.isfinite(price) and math.isfinite(volume) and price > 0 and volume > 0):
             continue
+        turnover = row.get('turnover', price*volume)
+        turnover = float(turnover) if turnover is not None else None
         result.append({'sequence': str(row['sequence']), 'time': str(row['time']),
-                       'price': price, 'volume': volume, 'direction': str(row['ticker_direction'])})
+                       'price': price, 'volume': volume, 'direction': str(row['ticker_direction']),
+                       'turnover': turnover if turnover is not None and math.isfinite(turnover) else None,
+                       'type': str(row.get('type','UNKNOWN'))})
     return result

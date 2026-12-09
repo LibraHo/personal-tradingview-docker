@@ -36,6 +36,15 @@ class TradeApiTests(unittest.TestCase):
         self.headers = {**self.origin, 'X-CSRF-Token': r.json()['csrf']}
         return r
 
+    def test_configured_proxy_origin_supports_login_with_rewritten_host(self):
+        with patch.dict(os.environ, {'PUBLIC_TRADING_URL':'https://quotes.example.test:10443/trade'}):
+            self.origin={'Origin':'https://quotes.example.test:10443'}
+            self.setup_account()
+            self.assertTrue(self.client.get('/api/trade/auth').json()['authenticated'])
+            denied=self.client.post('/api/trade/logout', headers={**self.headers,'Origin':'https://unrelated.example.test'})
+            self.assertEqual(denied.status_code,403)
+            self.assertTrue(self.client.get('/api/trade/auth').json()['authenticated'])
+
     def test_https_authentication_cookie_and_csrf(self):
         self.assertEqual(self.client.get('http://testserver/api/trade/auth').status_code, 426)
         self.assertEqual(self.client.get('/api/trade/accounts').status_code, 401)
@@ -136,6 +145,8 @@ class TradeApiTests(unittest.TestCase):
             self.assertNotIn('X-csrf-token', req.headers)
             self.assertEqual(self.client.get('/api/market/trade/commit').status_code, 404)
             self.assertEqual(forward.call_count, 1)
+            self.assertEqual(self.client.get('/api/market/chart/time-grid?symbol=US.AAPL').status_code,200)
+            self.assertTrue(forward.call_args.args[0].full_url.endswith('/api/chart/time-grid?symbol=US.AAPL'))
             self.assertEqual(self.client.get('/api/market/opening-range?symbol=US.AAPL').status_code,200)
             self.assertTrue(forward.call_args.args[0].full_url.endswith('/api/opening-range?symbol=US.AAPL'))
             self.assertNotIn('Cookie',forward.call_args.args[0].headers)

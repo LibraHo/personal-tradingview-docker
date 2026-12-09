@@ -1,61 +1,131 @@
-import {useEffect,useState} from 'react';
+import {useEffect,useRef,useState} from 'react';
+import {Bell,ChevronDown,Plus,Save,Send} from 'lucide-react';
 import {getChartCsrf,secureChart} from './secureChart';
 import './notification-settings.css';
 
-type Channel={id:string;name:string;enabled:boolean;has_url:boolean;has_headers:boolean;monitor_ids:string[];confirmation:string;daily_limit:number;format:string;title_field:string;body_field:string;success_field:string;success_value:string;extra_fields:Record<string,string>};
-type Monitor={id:string;name:string;enabled:boolean;interval_seconds:number;schedule:unknown};
-type RecordItem={id:string;channel_id:string;event_id:string;status:string;attempts:number;created:number;error:string};
-type State={channels:Channel[];monitors:Monitor[];records:RecordItem[]};
-const empty=():Channel=>({id:'',name:'通知渠道',enabled:false,has_url:false,has_headers:false,monitor_ids:[],confirmation:'confirmed',daily_limit:100,format:'json',title_field:'title',body_field:'body',success_field:'',success_value:'',extra_fields:{}});
+type Fields={name:string;enabled:boolean;format:string;title_field:string;body_field:string;success_field:string;success_value:string;extra_fields:Record<string,string>;daily_limit:number};
+type Profile=Fields&{id:string;has_url:boolean;has_headers:boolean};
+type Delivery={id:string;channel_id:string;event_id:string;status:string;attempts:number;created:number;error:string};
+type Profiles={channels:Profile[];records:Delivery[]};
 const base='/api/trade/notifications';
-const labels:Record<string,string>={pending:'等待发送',sending:'正在发送',accepted:'接收端已接收',retry:'等待重试',failed:'发送失败',unknown:'结果待核对',cancelled:'已取消'};
+const deliveryLabels:Record<string,string>={pending:'等待发送',sending:'正在发送',accepted:'接收端已接收',retry:'等待重试',failed:'发送失败',unknown:'结果待核对',cancelled:'已取消'};
+const fresh=():Profile=>({id:'',name:'',enabled:true,format:'json',title_field:'title',body_field:'body',success_field:'',success_value:'',extra_fields:{},daily_limit:100,has_url:false,has_headers:false});
 
-export default function NotificationSettings({secureUrl,monitorId}:{secureUrl:string;monitorId?:string|null}){
- const [state,setState]=useState<State|null>(null),[edit,setEdit]=useState<Channel>(empty),[url,setUrl]=useState(''),[headers,setHeaders]=useState(''),[extra,setExtra]=useState('{}');
- const [busy,setBusy]=useState(false),[notice,setNotice]=useState(''),[error,setError]=useState('');
+async function api<T>(path:string,method='GET',body?:unknown,signal?:AbortSignal):Promise<T>{
+ const response=await fetch(base+path,{method,signal,cache:'no-store',headers:{'Content-Type':'application/json','X-CSRF-Token':getChartCsrf()},body:body===undefined?undefined:JSON.stringify(body)});
+ if(response.status===401)throw Error('登录已过期。请重新打开安全设置。');
+ const data=await response.json();
+ if(!response.ok)throw Error(typeof data.detail==='string'?data.detail:'请求失败，请重新读取方案。');
+ return data;
+}
+
+function parseFields(input:string,label:string){
+ let object:unknown;
+ try{object=JSON.parse(input)}catch{throw Error(label+'需要填写 JSON 对象。')}
+ if(!object||Array.isArray(object)||typeof object!=='object'||Object.values(object).some(v=>typeof v!=='string'))throw Error(label+'的键和值都需要是字符串。');
+ return object as Record<string,string>;
+}
+
+export default function NotificationSettings({secureUrl}:{secureUrl:string}){
  const secure=location.protocol==='https:'&&secureChart;
- async function request(path='',method='GET',body?:unknown){
-  const r=await fetch(base+path,{method,cache:'no-store',headers:{'Content-Type':'application/json','X-CSRF-Token':getChartCsrf()},body:body===undefined?undefined:JSON.stringify(body)});
-  const data=await r.json();
-  if(!r.ok)throw Error(r.status===401?'登录已过期，请重新登录。':typeof data.detail==='string'?data.detail:'请求失败，请重新读取核对。');
-  return data;
+ const [data,setData]=useState<Profiles|null>(null),[draft,setDraft]=useState<Profile>(fresh);
+ const [url,setUrl]=useState(''),[headers,setHeaders]=useState(''),[extra,setExtra]=useState('{}');
+ const [advanced,setAdvanced]=useState(false),[dirty,setDirty]=useState(false),[busy,setBusy]=useState(false);
+ const [notice,setNotice]=useState(''),[error,setError]=useState(''),[attempt,setAttempt]=useState(0);
+ const [recordsOpen,setRecordsOpen]=useState(false);
+ const locked=useRef(false);
+ function readProfile(profile:Profile){
+  setDraft(profile);setUrl('');setHeaders('');setExtra(JSON.stringify(profile.extra_fields||{},null,2));
+  setAdvanced(false);setDirty(false);setError('');setNotice('');
  }
- async function load(){const next=await request();setState(next)}
  useEffect(()=>{
-   let active=true;
-   if(secure)request().then((data:State)=>{
-     if(!active)return;
-     setState(data);
-     if(monitorId&&data.monitors.some(m=>m.id===monitorId))setEdit({...empty(),monitor_ids:[monitorId]});
-   }).catch(e=>{if(active)setError(e.message)});
-   return ()=>{active=false};
- },[secure,monitorId]);
- async function action(fn:()=>Promise<void>){if(busy)return;setBusy(true);setNotice('');setError('');try{await fn()}catch(e){setError(e instanceof SyntaxError?'请求头和附加字段必须是有效的 JSON 对象。':e instanceof TypeError?'未收到服务器确认，请重新读取核对结果。':(e as Error).message)}finally{setBusy(false)}}
- function choose(c:Channel){setEdit({...c,monitor_ids:monitorId&&state?.monitors.some(m=>m.id===monitorId)?[...new Set([...c.monitor_ids,monitorId])]:[...c.monitor_ids]});setUrl('');setHeaders('');setExtra(JSON.stringify(c.extra_fields||{},null,2));setNotice('');setError('')}
- async function save(){
-  const {id,has_url,has_headers,...body}=edit;
-  const saved=await request('/channels'+(id?'/'+id:''),id?'PUT':'POST',{...body,url:url||null,headers:headers.trim()?JSON.parse(headers):null,extra_fields:JSON.parse(extra)});
-  setUrl('');setHeaders('');setEdit(saved);await load();setNotice('已保存。新增或调整接收范围后，仅处理保存后的新信号。');
+  if(!secure)return;
+  const controller=new AbortController();
+  api<Profiles>('/profiles','GET',undefined,controller.signal).then(next=>{
+   if(controller.signal.aborted)return;
+   setData(next);readProfile(next.channels[0]||fresh());
+  }).catch(reason=>{if(!controller.signal.aborted)setError(reason.message)});
+  return ()=>controller.abort();
+ },[secure,attempt]);
+ function select(profile:Profile){
+  if(dirty&&!window.confirm('放弃当前方案尚未保存的修改？'))return;
+  readProfile(profile);
  }
- return <section className="notification-settings"><h3>消息推送</h3><p>按监控任务设定的时间检查行情，命中条件后发送通知。检查频率在「扫描与监控」里配置。</p>
- {!secure?<p><a href={secureUrl}>打开 HTTPS 通知设置</a>，登录后管理渠道与凭证。</p>:<>
- <div className="notification-actions"><button disabled={busy} onClick={()=>choose(empty())}>新增渠道</button><button disabled={busy} onClick={()=>void action(load)}>重新读取 / 刷新记录</button></div>
- {state&&<><div className="notification-channels">{state.channels.map(c=><button key={c.id} aria-pressed={edit.id===c.id} disabled={busy} onClick={()=>choose(c)}>{c.name} · {c.enabled?'已启用':'已停用'}</button>)}</div>
- <form onSubmit={e=>{e.preventDefault();void action(save)}}><fieldset disabled={busy}>
- <legend>{edit.id?'编辑通知渠道':'新增通知渠道'}</legend>
- <div className="notification-fields"><label>渠道名称<input required maxLength={80} value={edit.name} onChange={e=>setEdit({...edit,name:e.target.value})}/></label>
-
- <label>请求地址<input type="url" autoComplete="off" required={!edit.has_url} maxLength={4096} placeholder={edit.has_url?'地址已保存 · 留空沿用':'填写完整 HTTP / HTTPS 地址'} value={url} onChange={e=>setUrl(e.target.value)}/></label><label>请求格式<select value={edit.format} onChange={e=>setEdit({...edit,format:e.target.value})}><option value="json">JSON</option><option value="form">表单（URL 编码）</option></select></label><label>标题字段名<input required value={edit.title_field} onChange={e=>setEdit({...edit,title_field:e.target.value})}/></label><label>正文字段名<input required value={edit.body_field} onChange={e=>setEdit({...edit,body_field:e.target.value})}/></label>
- <label>信号状态<select value={edit.confirmation} onChange={e=>setEdit({...edit,confirmation:e.target.value})}><option value="confirmed">仅收盘确认</option><option value="preview">仅盘中预览</option><option value="all">盘中预览与收盘确认</option></select></label>
- <label>每天最多请求次数<input type="number" required min={1} max={1000} value={edit.daily_limit} onChange={e=>setEdit({...edit,daily_limit:Number(e.target.value)})}/></label></div>
- <p className="notification-hint">测试和重试也计入此上限；达到后待发消息留至次日。同一接收服务的账户额度可能由多个渠道共用。</p>
- <details><summary>请求头、附加字段与成功条件</summary><div className="notification-fields"><label>请求头（JSON 对象）<textarea autoComplete="off" rows={3} placeholder={edit.has_headers?'已保存 · 留空沿用，填写 {} 清空':'例如 {"Authorization":"Bearer …"}'} value={headers} onChange={e=>setHeaders(e.target.value)}/></label><label>附加请求字段（JSON 对象）<textarea rows={3} value={extra} onChange={e=>setExtra(e.target.value)}/></label><label>响应成功字段（可留空）<input placeholder="例如 code 或 data.code" value={edit.success_field} onChange={e=>setEdit({...edit,success_field:e.target.value})}/></label><label>字段成功值<input placeholder="例如 0" value={edit.success_value} onChange={e=>setEdit({...edit,success_value:e.target.value})}/></label></div><p className="notification-hint">使用 POST 请求。未填写响应字段时，以 HTTP 2xx 判定接收成功；填写后还会核对 JSON 响应中的字段值。地址和请求头保存后不回显；修改地址时请重新填写请求头或填空 JSON 对象清空。</p></details><fieldset><legend>接收这些监控的信号</legend>{state.monitors.length?state.monitors.map(m=><label className="notification-check" key={m.id}><input type="checkbox" checked={edit.monitor_ids.includes(m.id)} onChange={e=>setEdit({...edit,monitor_ids:e.target.checked?[...edit.monitor_ids,m.id]:edit.monitor_ids.filter(id=>id!==m.id)})}/>{m.name} · {m.enabled?'运行中':'已暂停'}{!m.schedule&&` · 间隔 ${m.interval_seconds} 秒`}</label>):<p>还没有监控，请先在「扫描与监控」创建任务。</p>}</fieldset>
- <label className="notification-check"><input type="checkbox" checked={edit.enabled} onChange={e=>setEdit({...edit,enabled:e.target.checked})}/>启用此渠道的监控通知</label>
- {!edit.monitor_ids.length&&<p className="notification-hint">未选择监控时，只可发送手动测试消息。</p>}
- <div className="notification-actions"><button type="submit">{busy?'处理中…':'保存渠道'}</button>{edit.id&&<><button type="button" onClick={()=>void action(async()=>{await request('/channels/'+edit.id+'/test','POST',{});await load();setNotice('测试消息已排队，请稍后刷新记录并核对接收端。测试使用服务端已保存的配置。')})}>发送测试消息</button><button type="button" onClick={()=>{if(window.confirm('删除此渠道并取消待发消息？'))void action(async()=>{await request('/channels/'+edit.id,'DELETE');choose(empty());await load();setNotice('渠道已删除。')})}}>删除渠道</button></>}</div>
- </fieldset></form>
- <p className="notification-hint">保存不会发送测试消息。接收端接收成功不等于用户已读；结果待核对时请查看接收端记录。</p>
- <h4>最近投递记录</h4><div className="notification-records">{state.records.length?state.records.map(r=><article key={r.id}><strong>{state.channels.find(c=>c.id===r.channel_id)?.name||'已删除渠道'} · {labels[r.status]||r.status}</strong><small>{new Date(r.created*1000).toLocaleString('zh-CN')} · 请求 {r.attempts} 次 · {r.event_id.startsWith('test:')?'测试消息':r.event_id}</small>{r.error&&<p>{r.error}</p>}</article>):<p>暂无投递记录。</p>}</div>
- </>}
- </>}{notice&&<p role="status">{notice}</p>}{error&&<p role="alert">{error}</p>}</section>;
+ function patch(fields:Partial<Fields>){setDraft(old=>({...old,...fields}));setDirty(true);setNotice('')}
+ async function run(action:()=>Promise<void>){
+  if(locked.current)return;locked.current=true;setBusy(true);setError('');setNotice('');
+  try{await action()}catch(e){setError(e instanceof Error?e.message:'操作失败，请重试')}
+  finally{locked.current=false;setBusy(false)}
+ }
+ async function save(){
+  const {name,enabled,format,title_field,body_field,success_field,success_value,daily_limit}=draft;
+  const payload={name:name.trim(),enabled,format,title_field,body_field,success_field,success_value,daily_limit,
+   url:url.trim()||null,headers:headers.trim()?parseFields(headers,'请求头'):null,extra_fields:parseFields(extra.trim()||'{}','附加字段')};
+  const saved=await api<Profile>('/channels'+(draft.id?'/'+draft.id:''),draft.id?'PUT':'POST',payload);
+  setData(old=>old&&({...old,channels:[saved,...old.channels.filter(p=>p.id!==saved.id)]}));
+  readProfile(saved);setNotice('已保存「'+saved.name+'」。在监控任务中选择此方案即可使用。');
+ }
+ async function refreshDeliveries(){
+  const next=await api<Profiles>('/profiles');
+  setData(old=>old&&({...old,records:next.records}));
+ }
+ async function test(){
+  await api('/channels/'+draft.id+'/test','POST',{});
+  setNotice('测试消息已排队。请在投递记录中查看回执。');setRecordsOpen(true);
+  await refreshDeliveries();
+ }
+ async function remove(){
+  await api('/channels/'+draft.id,'DELETE');
+  if(!data)return;
+  const remaining=data.channels.filter(p=>p.id!==draft.id);
+  setData({...data,channels:remaining});readProfile(remaining[0]||fresh());setNotice('方案已删除。');
+ }
+ const visibleRecords=data?.records.filter(r=>!draft.id||r.channel_id===draft.id)||[];
+ return <section className="notification-settings" aria-label="推送方案">
+  <header className="notify-heading"><div className="notify-icon"><Bell size={19}/></div><div><h3>推送方案</h3><p>保存接收地址和发送格式，在个股或后台监控中选择方案。</p></div></header>
+  {!secure?<div className="notify-login"><p>登录 HTTPS 看盘页后，可以读取和编辑已保存的推送方案。</p><a className="notify-primary" href={secureUrl}>打开 HTTPS 通知设置</a></div>:
+   !data?<div role="status">{error?<>{error} <button onClick={()=>{setError('');setAttempt(n=>n+1)}}>重新读取</button> <a href={secureUrl}>重新登录</a></>:'正在读取推送方案…'}</div>:
+   <>
+    <div className="notify-library">
+     <label>读取方案<select disabled={busy||!data.channels.length} value={draft.id} onChange={e=>{const profile=data.channels.find(c=>c.id===e.target.value);if(profile)select(profile)}}>
+      {!draft.id&&<option value="">{data.channels.length?'新方案草稿':'暂无已保存方案'}</option>}
+      {data.channels.map(c=><option key={c.id} value={c.id}>{c.name}{c.enabled?'':'（已停用）'}</option>)}
+     </select></label>
+     <button type="button" disabled={busy||(!draft.id&&!dirty)} onClick={()=>select(fresh())}><Plus size={14}/>新建方案</button>
+    </div>
+    <form className="notify-form" onSubmit={e=>{e.preventDefault();void run(save)}}>
+     <fieldset disabled={busy}>
+      <div className="notify-form-title"><h4>{draft.id?'方案配置':'新建推送方案'}</h4>
+       <label className="notify-enable"><input type="checkbox" checked={draft.enabled} onChange={e=>patch({enabled:e.target.checked})}/>启用方案</label>
+      </div>
+      <label className="notify-field">方案名称<input required maxLength={80} placeholder="例如：手机行情提醒" value={draft.name} onChange={e=>patch({name:e.target.value})}/></label>
+      <label className="notify-field">接收地址<input required={!draft.has_url} type="url" autoComplete="off" spellCheck={false} maxLength={4096} placeholder={draft.has_url?'已保存地址，留空沿用':'粘贴接收服务提供的完整 HTTP / HTTPS 地址'} value={url} onChange={e=>{setUrl(e.target.value);setDirty(true)}}/></label>
+      {url.trim()&&draft.has_headers&&<p className="notify-hint">更换地址时，请在高级设置重新填写请求头，或输入 {} 清空。</p>}
+      <details className="notify-advanced" open={advanced} onToggle={e=>setAdvanced(e.currentTarget.open)}>
+       <summary><ChevronDown size={15}/>高级设置 <small>请求格式、鉴权与限额</small></summary>
+       <div className="notify-fields">
+        <label>请求格式<select value={draft.format} onChange={e=>patch({format:e.target.value})}><option value="json">JSON</option><option value="form">表单（URL 编码）</option></select></label>
+        <label>每日请求上限<input required type="number" min={1} max={1000} value={draft.daily_limit} onChange={e=>patch({daily_limit:Number(e.target.value)})}/></label>
+        <label>标题字段名<input required value={draft.title_field} onChange={e=>patch({title_field:e.target.value})}/></label>
+        <label>正文字段名<input required value={draft.body_field} onChange={e=>patch({body_field:e.target.value})}/></label>
+        <label>请求头（JSON 对象）<textarea rows={2} autoComplete="off" spellCheck={false} placeholder={draft.has_headers?'已保存，留空沿用':'例如 {"Authorization":"Bearer …"}'} value={headers} onChange={e=>{setHeaders(e.target.value);setDirty(true)}}/></label>
+        <label>附加字段（JSON 对象）<textarea rows={2} spellCheck={false} value={extra} onChange={e=>{setExtra(e.target.value);setDirty(true)}}/></label>
+        <label>响应成功字段<input placeholder="可选，例如 code" value={draft.success_field} onChange={e=>patch({success_field:e.target.value})}/></label>
+        <label>成功值<input placeholder="例如 0" value={draft.success_value} onChange={e=>patch({success_value:e.target.value})}/></label>
+       </div>
+       {draft.id&&<button type="button" className="notify-delete" onClick={()=>{if(window.confirm('删除此方案并取消其待发消息？'))void run(remove)}}>删除此方案</button>}
+      </details>
+      <div className="notify-actions"><button className="notify-primary" type="submit"><Save size={14}/>{busy?'处理中…':'保存方案'}</button>
+       {draft.id&&<button type="button" disabled={dirty} title={dirty?'请先保存修改':'使用已保存的方案发送一条测试消息'} onClick={()=>void run(test)}><Send size={14}/>发送测试消息</button>}
+      </div>
+     </fieldset>
+    </form>
+    {notice&&<p className="notify-notice" role="status">{notice}</p>}{error&&<p className="notify-error" role="alert">{error}</p>}
+    <details className="notify-history" open={recordsOpen} onToggle={e=>setRecordsOpen(e.currentTarget.open)}>
+     <summary><ChevronDown size={15}/>{draft.id?'该方案的投递记录':'最近投递记录'}</summary>
+     <button disabled={busy} type="button" onClick={()=>void run(refreshDeliveries)}>刷新记录</button>
+     {visibleRecords.length?visibleRecords.map(r=><article key={r.id}><strong>{deliveryLabels[r.status]||r.status}</strong> · {r.event_id.startsWith('test:')?'测试消息':r.event_id.startsWith('started:')?'盯盘开始通知':'监控提醒'}<small>{new Date(r.created*1000).toLocaleString('zh-CN')} · 已请求 {r.attempts} 次</small>{r.error&&<span>{r.error}</span>}</article>):<p>暂无投递记录。</p>}
+    </details>
+   </>}
+ </section>;
 }

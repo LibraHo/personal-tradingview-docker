@@ -7,15 +7,23 @@
 .book-header h2{font-size:21px}
 .book-panel small,.book-table small,.book-candidate span,.book-sync small{display:block;color:var(--review-muted);font-size:12px}
 .book-areas{border-bottom:1px solid var(--review-line);margin:18px 0;gap:4px}
-.daily-review .book-areas button{border:0;border-bottom:2px solid transparent;border-radius:0;background:transparent;padding:9px 14px}
+.daily-review .book-areas button{border:0;border-bottom:2px solid transparent;border-radius:0;background:transparent;padding:var(--control-padding)}
 .daily-review .book-areas button[aria-pressed=true]{color:var(--review-accent);border-bottom-color:var(--review-accent)}
 .book-toolbar{margin:16px 0}
 .book-toolbar form{flex:1 1 225px}
 .book-toolbar input{min-width:10ch;flex:1}
-.book-toolbar select,.book-toolbar button,.book-toolbar input{min-height:36px}
+.book-toolbar select,.book-toolbar button,.book-toolbar input{min-height:var(--control-height)}
 .book-sync{padding:12px 14px;border:1px solid var(--review-line);border-radius:7px;background:var(--theme-surface-raised,#1a2b40)}
 .book-sync .book-warning{color:var(--theme-warning,#ebc17c)}
-.daily-review .book-list-row{width:100%;display:grid;grid-template-columns:minmax(150px,1fr) minmax(130px,1fr) auto 16px;text-align:left;align-items:center;border:0;border-bottom:1px solid var(--review-line);border-radius:0;background:transparent;white-space:normal;padding:12px 4px;gap:12px}
+.book-sync-range{flex-basis:100%}
+.book-sync-range summary{cursor:pointer}
+.book-sync-range form{display:flex;flex-wrap:wrap;align-items:center;gap:8px;margin-top:8px}
+.book-day-chart{height:250px;margin-top:8px}
+.book-rows{container-type:inline-size}
+.book-record-row{display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:center;gap:8px;border-bottom:1px solid var(--review-line)}
+.daily-review .book-chart-button{white-space:nowrap;color:var(--review-accent)}
+.book-detail>header .book-actions{margin-top:0}
+.daily-review .book-list-row{width:100%;display:grid;grid-template-columns:minmax(150px,1fr) minmax(130px,1fr) auto 16px;text-align:left;align-items:center;border:0;border-radius:0;background:transparent;white-space:normal;padding:12px 4px;gap:12px}
 .daily-review .book-list-row:hover{background:var(--theme-surface-raised,#1a2b40)}
 .book-list-row strong,.book-detail h3,.book-note,.book-metrics dd,.book-snapshot,.book-list-row span{overflow-wrap:anywhere}
 .book-table{overflow-x:auto}
@@ -40,11 +48,13 @@
 .book-candidate,.book-version{border:1px solid var(--review-line);border-radius:6px;padding:10px;margin:8px 0}
 .book-note{white-space:pre-wrap}
 .book-links,.book-relations h3{margin:6px 0}
-@media(max-width:650px){
+@container (max-width:610px){
  .daily-review .book-list-row{grid-template-columns:minmax(0,1fr) auto;gap:3px 8px}
  .book-list-row>span:nth-child(2){grid-column:1;grid-row:2}
  .book-list-row>span:nth-child(3){grid-column:2;grid-row:1}
  .book-list-row>svg{grid-column:2;grid-row:2;justify-self:end}
+}
+@media(max-width:650px){
  .book-form fieldset{grid-template-columns:repeat(2,minmax(0,1fr))}
  .book-field input,.book-field select{width:100%}
  .book-table td,.book-table th{padding:7px 5px}

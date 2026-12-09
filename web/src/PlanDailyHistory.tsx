@@ -25,7 +25,7 @@ function CandleHistory({market,id}:{market:ReviewMarket;id:string}) {
     return ()=>ctl.abort();
   },[market,id,cursor,retry]);
   return <section><h4>K 线收盘记录</h4>
-    {rows.length>0 && <div className="book-table"><table><thead><tr>{['收盘时间','周期','本根防守','收盘防守','止损 / 止盈','状态'].map(s=><th key={s}>{s}</th>)}</tr></thead>
+    {rows.length>0 && <div className="book-table"><table className="market-table plan-bars"><thead><tr>{['收盘时间','周期','本根防守','收盘防守','止损 / 止盈','状态'].map(s=><th key={s}>{s}</th>)}</tr></thead>
       <tbody>{rows.map(r=><tr key={r.close_time}><td>{displayTime(market,new Date(r.close_time*1000).toISOString())}</td><td>{periodNames[r.period]}</td>
       <td>{displayPlanPrice(r.open_stop)}</td><td>{displayPlanPrice(r.close_stop)}</td><td>{hit(r.stop_hit,r.open_stop,!r.full_session||!!r.error)} / {hit(r.profit_hit,r.take_profit,!r.full_session||!!r.error)}</td>
       <td>{r.error || '已记录'}{r.next_retry && <small>下次重试 {displayTime(market,new Date(r.next_retry*1000).toISOString())}</small>}</td></tr>)}</tbody></table></div>}
@@ -62,7 +62,7 @@ export default function PlanDailyHistory({market,id,period}:{market:ReviewMarket
     {showBars && <CandleHistory market={market} id={id}/>}
     {error && <p role="alert">{error} <button onClick={()=>setRetry(n=>n+1)}>重试</button></p>}
     {history?.status?.error && <p role="status">{history.status.error}</p>}
-    {!!history?.items.length && <div className="book-table"><table>
+    {!!history?.items.length && <div className="book-table"><table className="market-table plan-days">
       <thead><tr>{['交易日','盘初防守','收盘防守','点位变化','止盈位','最低 / 最高','收盘价','止损','止盈'].map(label=><th key={label}>{label}</th>)}</tr></thead>
       <tbody>{history.items.map(r=><tr key={r.day}><td>{r.day}<small>版本 {r.revision}{r.full_session?'':' · 盘中生效'}{r.incomplete_count ? ` · ${r.incomplete_count} 根待确认` : ''}</small></td>
         <td>{displayPlanPrice(r.open_stop)}</td><td>{displayPlanPrice(r.close_stop)}</td><td>{r.change!=null && r.change>0 ? '+' : ''}{displayPlanPrice(r.change)}</td>

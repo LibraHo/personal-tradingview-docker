@@ -45,7 +45,10 @@ def structure_lines(bars, dif, hist):
         was_pending = side in pending
         if length >= 2 and (not formed or resumed):
             for ref_price, ref_dif in references[side]:
-                if price > ref_price and peak_dif <= ref_dif:
+                # Compare an older wave only after clearing the nearer price extreme.
+                if price <= ref_price:
+                    break
+                if peak_dif <= ref_dif:
                     pending[side] = max(pending.get(side, -math.inf), ref_dif)
         if not was_pending and side in pending:
             output['顶部钝化' if side == 1 else '底部钝化'][i] = 1
@@ -59,6 +62,10 @@ def structure_lines(bars, dif, hist):
                 if polarity == side:
                     formed = not cleared
                 del pending[polarity]
+        # Expire an unconfirmed candidate when its histogram wave ends.
+        if -side in pending:
+            output['顶部钝化消失' if side == -1 else '底部钝化消失'][i] = 1
+            del pending[-side]
         previous = value
     return output
 

@@ -5,6 +5,8 @@ export function selectedColor(colors:Record<string,string>|undefined,key:string,
  const value=colors?.[key];return value&&/^#[0-9a-f]{6}$/i.test(value)?value:fallback;
 }
 export function indicatorDefaultColor(name:string,label:string,index=0):string {
+ if(name==='VORTEX')return label==='VI+'?'#26a69a':'#ef5350';
+ if(name==='CAPITAL_FLOW'||name==='CLASSIFIED_VWAP')return ({'整体':'#d3dce9','主力':'#ffc86d','全部':'#d3dce9','特大单':'#f58291','大单':'#ffc86d','中单':'#9e89fa','小单':'#65d6bb'} as Record<string,string>)[label]||'#74a9ff';
  if(name==='KDJ_CANDLE' && Object.hasOwn(kdjSignalColors,label))return kdjSignalColors[label as keyof typeof kdjSignalColors];
  if(name==='NINE')return label==='上涨计数'?'#26a69a':'#ef5350';
  if(name==='ORB5')return label==='high'?'#ffc86d':'#74a9ff';

@@ -57,6 +57,20 @@ class ScanJobTests(unittest.IsolatedAsyncioTestCase):
             await asyncio.sleep(.01)
         self.fail('Expected '+status+', got '+job['status']+' '+str(job.get('error')))
 
+    async def test_structure_rule_upgrade_preserves_receipts_but_rechecks_new_scans(self):
+        definition=plan()
+        self.service.load.return_value=[{**candles()[0],'time':100+i,'close_time':101+i,'confirmed':True} for i in range(80)]
+        definition['periods']=['60m']
+        definition['rules'][0]['left']={'name':'MACD','line':'底部钝化'}
+        with patch.object(self.service,'timing_version',return_value=2):
+            first=await self.service.submit(definition,request_id='old-structure-scan')
+            await self.state(first['id'],'completed')
+        self.assertFalse(self.service.plan_results(definition)['ready'])
+        receipt=await self.service.submit(definition,request_id='old-structure-scan')
+        self.assertEqual(receipt['id'],first['id'])
+        fresh=await self.service.submit(definition)
+        self.assertNotEqual(fresh['id'],first['id'])
+
     async def test_pause_during_calendar_lookup_survives_due_and_error_paths(self):
         saved = self.service.plan(plan())
         monitor = await self.service.create_monitor({'plan_id': saved['id']})
@@ -103,7 +117,7 @@ class ScanJobTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(receipt['id'],job['id'])
         fresh = await self.service.submit(params)
         self.assertNotEqual(fresh['id'],job['id'])
-        self.assertEqual((await self.state(fresh['id'],'completed'))['timing_version'],2)
+        self.assertEqual((await self.state(fresh['id'],'completed'))['timing_version'],self.service.timing_version(params))
 
     async def test_retry_preserves_history_and_only_rechecks_failed_pairs(self):
         config = plan()
@@ -202,6 +216,17 @@ class ScanJobTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(finished['done'],1)
         self.assertGreaterEqual(finished['finished'],finished['started'])
 
+    async def test_api_scan_keeps_active_monitor_history_separate(self):
+        configuration=plan()
+        monitor=self.service.put('monitors',{'id':'monitor','plan':configuration,'enabled':False,
+            'follow_watchlists':True,'interval_seconds':120,'activated_at':0})
+        monitored=await self.service.submit(configuration,monitor)
+        requested=await self.service.submit(configuration,force=True)
+        self.assertNotEqual(monitored['id'],requested['id'])
+        self.assertEqual(monitored['monitor_id'],monitor['id'])
+        self.assertIsNone(requested.get('monitor_id'))
+        self.assertFalse(requested['reused'])
+
     async def test_idempotency_active_reuse_and_cached_result(self):
         first=await self.service.submit(plan(),request_id='user-intent-1')
         second=await self.service.submit(plan(),request_id='user-intent-1')
@@ -219,14 +244,162 @@ class ScanJobTests(unittest.IsolatedAsyncioTestCase):
         fresh=await self.service.submit(plan(),force=True)
         self.assertNotEqual(fresh['id'],first['id'])
 
-    async def test_api_reuses_the_active_following_monitor_task(self):
+    async def test_api_scan_is_independent_of_scheduled_windows(self):
         configuration=plan()
         monitor=self.service.put('monitors',{'id':'monitor','plan':configuration,'enabled':False,
             'follow_watchlists':True,'interval_seconds':120,'activated_at':0})
         monitored=await self.service.submit(configuration,monitor)
         requested=await self.service.submit(configuration,force=True)
-        self.assertEqual(monitored['id'],requested['id'])
-        self.assertTrue(requested['reused'])
+        self.assertNotEqual(monitored['id'],requested['id'])
+        await self.state(monitored['id'],'cancelled')
+        await self.state(requested['id'],'completed')
+
+    async def test_deletion_cancels_active_runner_and_prevents_late_resurrection(self):
+        from test_monitor_sessions import timestamp
+        now=timestamp('US','2026-11-23 10:05')
+        config=self.service.plan(plan())
+        self.service.calendar=SimpleNamespace(days=lambda symbol:{'2026-11-23':'WHOLE'})
+        entered=asyncio.Event()
+        async def wait_for_bars(*args,**kwargs):
+            entered.set()
+            await asyncio.Event().wait()
+        self.service.load.side_effect=wait_for_bars
+        with patch('app.scan_service.time.time',return_value=now):
+            monitor=await self.service.create_monitor({'plan_id':config['id']})
+            pending=await self.service.submit(config,monitor)
+            await asyncio.wait_for(entered.wait(),5)
+            await self.service.delete_monitor(monitor['id'])
+            job=self.service.get('jobs',pending['id'])
+            self.assertEqual(job['status'],'cancelled')
+            self.assertEqual(job['controls'][-1]['reason'],'monitor_deleted')
+            self.service.finish_monitor(job)
+            self.assertIsNone(await self.service.submit(config,monitor,schedule_update={'force_run':False}))
+            self.service.put('jobs',{**job,'status':'running'})
+            self.assertEqual(self.service.get('jobs',pending['id'])['status'],'cancelled')
+            with self.assertRaises(KeyError):
+                self.service.put('monitors',monitor)
+            self.assertEqual(self.service.list('monitors'),[])
+
+    async def test_mixed_monitor_follows_open_market_and_preserves_frozen_scope(self):
+        from test_monitor_sessions import timestamp
+        now=timestamp('US','2026-11-23 10:05')
+        params=plan(['SH.600000','US.AAPL'])
+        del params['scope']['market']
+        config=self.service.plan(params)
+        self.service.calendar=SimpleNamespace(days=lambda symbol:{'2026-11-23':'WHOLE'})
+        self.service.load.return_value=[{**candles()[0],'time':now-60,'open_time':now-60,'close_time':now+60}]
+        with patch('app.scan_service.time.time',return_value=now):
+            monitor=await self.service.create_monitor({'plan_id':config['id'],'follow_watchlists':False})
+            pending=await self.service.submit(config,monitor)
+            job=await self.state(pending['id'],'completed')
+        self.assertEqual([row['symbol'] for row in job['results']],['US.AAPL'])
+        self.assertEqual(self.service.load.await_args.args,('US.AAPL','1d'))
+        self.assertEqual(self.service.load.await_args.kwargs['mode'],'regular')
+        self.assertEqual(self.service.load.await_args.kwargs['session_end'],timestamp('US','2026-11-23 16:00'))
+        self.assertEqual(len(self.service.get('monitors',monitor['id'])['targets']),2)
+
+    async def test_frozen_mixed_board_members_are_captured_only_while_the_market_is_open(self):
+        from test_monitor_sessions import timestamp
+        from unittest.mock import Mock
+        params=plan()
+        params['scope']={'kind':'members','symbols':['SH.BK1','US.BK2']}
+        config=self.service.plan(params)
+        self.service.resolve=ScanService.resolve.__get__(self.service)
+        def members(board):
+            code='US.AAPL' if board=='US.BK2' else 'SH.600000'
+            return {'rows':[{'symbol':code,'name':code}]}
+        self.service.radar=SimpleNamespace(members=Mock(side_effect=members))
+        self.service.calendar=SimpleNamespace(days=lambda symbol:{'2026-11-23':'WHOLE','2026-11-24':'WHOLE'})
+        monitor=await self.service.create_monitor({'plan_id':config['id'],'follow_watchlists':False})
+        for market,day in [('US','2026-11-23'),('CN','2026-11-24')]:
+            now=timestamp(market,day+' 10:00')
+            self.service.load.return_value=[{**candles()[0],'time':now-60,'open_time':now-60,'close_time':now+60}]
+            with patch('app.scan_service.time.time',return_value=now):
+                current=self.service.get('monitors',monitor['id'])
+                pending=await self.service.submit(config,current)
+                job=await self.state(pending['id'],'completed')
+            self.assertEqual(len(job['results']),1)
+            self.assertEqual(job['results'][0]['market'],market)
+        self.assertEqual([call.args[0] for call in self.service.radar.members.call_args_list],['US.BK2','SH.BK1'])
+        self.assertEqual(len(self.service.get('monitors',monitor['id'])['targets']),2)
+        self.assertFalse(self.service.plan_results(config)['result_complete'])
+
+    async def test_suspended_monitor_resume_and_retry_never_load_after_close(self):
+        from test_monitor_sessions import timestamp
+        config=self.service.plan(plan())
+        self.service.calendar=SimpleNamespace(days=lambda symbol:{'2026-11-23':'WHOLE'})
+        monitor=await self.service.create_monitor({'plan_id':config['id']})
+        with patch('app.scan_service.time.time',return_value=timestamp('US','2026-11-23 15:59')):
+            with patch.object(self.service,'queue_job'):
+                pending=await self.service.submit(config,monitor)
+        job=self.service.get('jobs',pending['id'])
+        with patch('app.scan_service.time.time',return_value=timestamp('US','2026-11-23 16:01')):
+            job.update(status='interrupted',recoverable=True)
+            self.service.put('jobs',job)
+            await self.service.start()
+            await self.state(job['id'],'cancelled')
+            self.service.put('jobs',{**job,'status':'failed'})
+            child=await self.service.retry(job['id'],'browser')
+            await self.state(child['id'],'cancelled')
+        self.service.load.assert_not_awaited()
+
+    async def test_monitor_stops_before_next_symbol_if_a_request_outlasts_window(self):
+        from test_monitor_sessions import timestamp
+        now=[timestamp('US','2026-11-23 15:59:59')]
+        config=self.service.plan(plan(['US.AAPL','US.MSFT']))
+        self.service.calendar=SimpleNamespace(days=lambda symbol:{'2026-11-23':'WHOLE'})
+        monitor=await self.service.create_monitor({'plan_id':config['id']})
+        async def slow_load(*args,**kwargs):
+            now[0]+=61
+            return candles()
+        self.service.load.side_effect=slow_load
+        with patch('app.scan_service.time.time',side_effect=lambda:now[0]):
+            pending=await self.service.submit(config,monitor)
+            await self.state(pending['id'],'cancelled')
+        self.service.load.assert_awaited_once()
+
+    async def test_once_job_stops_before_loading_second_symbol(self):
+        from test_monitor_sessions import timestamp
+        now=timestamp('US','2026-11-23 10:05')
+        config=self.service.plan(plan(['US.AAPL','US.MSFT']))
+        self.service.calendar=SimpleNamespace(days=lambda symbol:{'2026-11-23':'WHOLE'})
+        self.service.load.return_value=[{**candles()[0],'time':now-60,'open_time':now-60,'close_time':now+60}]
+        with patch('app.scan_service.time.time',return_value=now):
+            monitor=await self.service.create_monitor({'plan_id':config['id'],'validity':{'mode':'once'}})
+            pending=await self.service.submit(config,monitor)
+            job=await self.state(pending['id'],'completed')
+        self.assertEqual((job['done'],job['total'],job['matched_count']),(1,2,1))
+        self.assertEqual(job['stop_reason'],'once_triggered')
+        self.assertFalse(self.service.plan_results(config)['result_complete'])
+        self.assertEqual(self.service.get('monitors',monitor['id'])['next_run'],0)
+        self.service.load.assert_awaited_once()
+
+    async def test_queued_and_inflight_jobs_stop_at_validity_deadline(self):
+        from test_monitor_sessions import timestamp
+        now=[int(timestamp('US','2026-11-23 10:05'))]
+        end=now[0]+60
+        config=self.service.plan(plan(['US.AAPL','US.MSFT']))
+        self.service.calendar=SimpleNamespace(days=lambda symbol:{'2026-11-23':'WHOLE'})
+        async def slow_load(*args,**kwargs):
+            self.assertEqual(kwargs['session_end'],end)
+            now[0]=end
+            return candles()
+        self.service.load.side_effect=slow_load
+        with patch('app.scan_service.time.time',side_effect=lambda:now[0]):
+            monitor=await self.service.create_monitor({'plan_id':config['id'],'validity':{'mode':'until','expires_at':end}})
+            with patch.object(self.service,'queue_job'):
+                pending=await self.service.submit(config,monitor)
+            self.service.queue_job(pending['id'],monitor)
+            job=await self.state(pending['id'],'cancelled')
+            self.assertIn('已到期',job['error'])
+            self.assertFalse(self.service.get('monitors',monitor['id'])['enabled'])
+            self.assertIsNone(await self.service.submit(config,monitor,schedule_update={'force_run':False}))
+            self.service.put('jobs',{**job,'status':'queued'})
+            self.service.queue_job(pending['id'],monitor)
+            await self.state(pending['id'],'cancelled')
+        self.service.load.assert_awaited_once()
+        with self.db() as db:
+            self.assertEqual(db.execute('SELECT count(*) FROM scan_events').fetchone()[0],0)
 
     async def test_fifo_queue_and_paused_job_does_not_block_others(self):
         release=asyncio.Event()
@@ -372,11 +545,12 @@ class ScheduleTests(unittest.TestCase):
         from app.scan_service import validate_schedule
         service=ScanService(SimpleNamespace(connect_db=None),None)
         service.calendar=SimpleNamespace(days=lambda symbol:{'2026-11-18':'WHOLE'})
-        now=datetime(2026,11,19,6,1,tzinfo=ZoneInfo('Asia/Shanghai')).timestamp()
+        now=datetime(2026,11,19,1,0,tzinfo=ZoneInfo('Asia/Shanghai')).timestamp()
         monitor={'plan':plan(),'trading_only':True,'schedule':validate_schedule(
-            {'kind':'daily','times':['06:00'],'timezone':'Asia/Shanghai','weekdays':[1,2,3,4,5]})}
+            {'kind':'daily','times':['01:00'],'timezone':'Asia/Shanghai','weekdays':[1,2,3,4,5]})}
         due,slot=asyncio.run(service.monitor_due(monitor,now))
         self.assertTrue(due)
+        self.assertFalse(asyncio.run(service.monitor_due(monitor,now+60))[0])
         monitor['last_schedule_slot']=slot
         self.assertFalse(asyncio.run(service.monitor_due(monitor,now))[0])
 

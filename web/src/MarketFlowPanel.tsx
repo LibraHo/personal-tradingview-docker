@@ -54,7 +54,7 @@ function OptionsVolume({symbol}:{symbol:string}){
   <p>当日合约成交量（张） · — 表示未取得数据</p>
   {(datesError||error) && <p role="alert">{datesError||error}</p>}
   {!datesError&&!error&&!rows.length && <p role="status">{datesLoaded&&!dates.length?'该标的暂无可用到期日':!profile||profile.expiry!==expiry?'等待行情…':'该到期日暂无合约'}</p>}
-  {!!rows.length && <div className="market-flow-scroll"><table>
+  {!!rows.length && <div className="market-flow-scroll"><table className="market-table flow-strikes">
    <thead><tr><th>Call</th><th>行权价</th><th>Put</th></tr></thead>
    <tbody>{rows.map(row=><tr key={row.strike}>
     <td className="flow-buy" style={{'--fill':100*(row.call??0)/max+'%'} as React.CSSProperties}>{amount(row.call)}</td>
@@ -117,7 +117,7 @@ function OrderFlow({symbol,tab}:{symbol:string;tab:'cvd'|'footprint'}){
     {[...bars].reverse().map(bar=><option key={bar.time} value={bar.time}>{bar.time.slice(11)}</option>)}
    </select></label>
    <p>Delta {amount(selected.delta)} 股 · POC {price(poc.price)}</p>
-   <div className="market-flow-scroll"><table>
+   <div className="market-flow-scroll"><table className="market-table flow-levels">
     <thead><tr><th>价位</th><th>买量</th><th>卖量</th><th>未分类</th><th>Delta</th></tr></thead>
     <tbody>{levels.map(level=><tr key={level.price} className={level===poc?'flow-poc':undefined}>
      <th scope="row">{price(level.price)}</th><td>{amount(level.buy)}</td><td>{amount(level.sell)}</td>
@@ -128,18 +128,26 @@ function OrderFlow({symbol,tab}:{symbol:string;tab:'cvd'|'footprint'}){
  </>;
 }
 
-export default function MarketFlowPanel({symbol}:{symbol:string}){
- const [open,setOpen] = useState(false);
- const [tab,setTab] = useState<'ovp'|'cvd'|'footprint'>('ovp');
- return <details className="market-flow" onToggle={e=>setOpen(e.currentTarget.open)}>
-  <summary>订单流与期权成交量</summary>
-  {open&&<div className="market-flow-body">
-   <div className="flow-tabs" aria-label="指标">
-    {(['ovp','cvd','footprint'] as const).map((item,i)=><button key={item} aria-pressed={tab===item} onClick={()=>setTab(item)}>
-     {['期权成交量 OVP','累计成交量差 CVD','成交量足迹'][i]}
-    </button>)}
-   </div>
-   {tab==='ovp'?<OptionsVolume symbol={symbol}/>:<OrderFlow symbol={symbol} tab={tab}/>}
-  </div>}
- </details>;
+export default function MarketFlowPanel({symbol,onBack}:{symbol:string;onBack:()=>void}){
+ const [tab,setTab] = useState<'cvd'|'footprint'>('cvd');
+ return <section className="market-flow" aria-labelledby="market-flow-title">
+  <div className="flow-heading">
+   <div><span>{symbol}</span><h2 id="market-flow-title">订单流与期权成交量</h2></div>
+   <button onClick={onBack}>返回图表</button>
+  </div>
+  <div className="flow-columns">
+   <section className="flow-card" aria-label="订单流">
+    <h3>订单流</h3>
+    <div className="flow-tabs" role="group" aria-label="订单流视图">
+     <button aria-pressed={tab==='cvd'} onClick={()=>setTab('cvd')}>累计成交量差 CVD</button>
+     <button aria-pressed={tab==='footprint'} onClick={()=>setTab('footprint')}>成交量足迹</button>
+    </div>
+    <OrderFlow key={symbol} symbol={symbol} tab={tab}/>
+   </section>
+   <section className="flow-card" aria-label="期权成交量">
+    <h3>期权成交量</h3>
+    <OptionsVolume key={symbol} symbol={symbol}/>
+   </section>
+  </div>
+ </section>;
 }

@@ -1,6 +1,7 @@
 import {createContext, useContext, useEffect, useRef, useState, type ReactNode} from 'react';
 import {Moon, Sun} from 'lucide-react';
 import './theme.css';
+import './market-table.css';
 
 type Theme = 'dark' | 'light';
 const storageKey = 'nas-market-theme';

@@ -1,4 +1,7 @@
+import {secureEntryOrigin} from './secureEntry';
 export const secureChart=location.pathname.replace(/\/$/,'')==='/chart' && document.documentElement.dataset.marketEntry!=='public';
+const entry=document.documentElement.dataset;
+export const tradingOrigin=secureEntryOrigin(location.href,entry.marketEntry!=='public',entry.lanOrigin,entry.publicOrigin);
 let csrf='';
 export function setChartCsrf(value:string){csrf=value}
 export function getChartCsrf(){return csrf}
