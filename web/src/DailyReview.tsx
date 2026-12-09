@@ -2,11 +2,12 @@ import {useEffect,useRef,useState,type ReactNode} from 'react';
 import {BookOpen,Check,ChevronLeft,ChevronRight,Download,Plus,Save,Target} from 'lucide-react';
 import {acknowledgeReviewDraft,collectReviewMentions,readReviewDraft,marketToday,normalizeReviewSymbol,reviewMentions,reviewRequest,shiftDay,type DailyDraft,type DailyEntry,type Discipline,type ReviewDashboard,type ReviewMarket,type WeeklyDraft,type WeeklyEntry} from './reviewClient';
 import './daily-review.css';
+import type {FillChartTarget} from './fillChartHistory';
 import TradeBook from './TradeBook';
 import type {RecordTarget} from './tradeBookClient';
 import {CitationPicker,CitationLinks,citations,openCitation} from './LedgerReferences';
 
-type Props={market:ReviewMarket;currentSymbol:string;names:Record<string,string>;onMarketChange:(market:ReviewMarket)=>void;onOpen:(symbol:string,name:string)=>void};
+type Props={market:ReviewMarket;currentSymbol:string;names:Record<string,string>;onMarketChange:(market:ReviewMarket)=>void;onOpen:(symbol:string,name:string,target?:FillChartTarget)=>void};
 const blankDaily:DailyDraft={revision:0,traded:true,violations:[],symbols:[],context:'',reason:'',lesson:'',plan:''};
 const newDraftId=()=>Date.now().toString(36)+'-'+Math.random().toString(36).slice(2);
 const draftOwner=newDraftId();
@@ -195,7 +196,7 @@ export default function DailyReview({market,currentSymbol,names,onMarketChange,o
   <div className="review-controls"><div className="review-market-switch" role="group" aria-label="复盘市场"><button aria-pressed={market==='CN'} onClick={()=>onMarketChange('CN')}>A 股</button><button aria-pressed={market==='US'} onClick={()=>onMarketChange('US')}>美股</button></div>{tab!=='ledger'&&<><div className="review-date-picker"><button aria-label="前一天" onClick={()=>setDay(shiftDay(day,-1))}><ChevronLeft size={16}/></button><input aria-label="复盘日期" type="date" min="2000-01-01" max="2099-12-31" value={day} onChange={e=>{if(/^\d{4}-\d{2}-\d{2}$/.test(e.target.value)&&e.target.validity.valid)setDay(e.target.value)}}/><button aria-label="后一天" onClick={()=>setDay(shiftDay(day,1))}><ChevronRight size={16}/></button><button onClick={()=>setDay(marketToday(market))}>今天</button></div><span className="review-timezone">{market==='CN'?'按北京时间记录':'按美东日期记录'} · 支持补录</span></>}</div>
   <nav className="review-tabs" aria-label="复盘内容">{([['daily','每日记录'],['ledger','交易档案'],['weekly','每周总结'],['history','历史回看'],['rules','纪律管理']] as const).map(([id,label])=><button key={id} aria-pressed={tab===id} onClick={()=>{if(id==='ledger')setBookTarget(null);setTab(id)}}>{label}</button>)}</nav>
   {notice&&<p className="review-success" role="status"><Check size={15}/>{notice}</p>}{error&&<div className="review-error" role="alert">{error}<button onClick={()=>setReload(n=>n+1)}>重新读取</button></div>}
-  {tab==='ledger'&&<TradeBook key={market} market={market} currentSymbol={currentSymbol} target={bookTarget} onChart={symbol=>onOpen(symbol,names[symbol]||symbol)} onJournal={(kind,date)=>{setDay(date);setTab(kind==='day'?'daily':'weekly')}}/>}
+  {tab==='ledger'&&<TradeBook key={market} market={market} currentSymbol={currentSymbol} target={bookTarget} onChart={(symbol,target)=>onOpen(symbol,names[symbol]||symbol,target)} onJournal={(kind,date)=>{setDay(date);setTab(kind==='day'?'daily':'weekly')}}/>}
   {loading&&tab!=='ledger'&&<p className="review-loading" role="status">正在读取复盘…</p>}
   {current&&<div className="review-content" aria-busy={loading}>
    {tab==='daily'&&<DailyEditor key={`${day}:${current.entry?.revision||0}`} data={current} market={market} currentSymbol={currentSymbol} names={names} onOpen={onOpen} onSaved={refresh} onReload={()=>{setNotice('');setReload(n=>n+1)}}/>}

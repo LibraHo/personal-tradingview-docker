@@ -1,6 +1,7 @@
 import {useEffect,useRef,useState} from 'react';
 import {ArrowLeft,ArrowUpRight,ChartCandlestick,Check,ChevronRight,Plus,RefreshCw,Search} from 'lucide-react';
 import {marketToday,shiftDay,type ReviewMarket} from './reviewClient';
+import type {FillChartTarget} from './fillChartHistory';
 import FillDayChart from './FillDayChart';
 import PlanDailyHistory from './PlanDailyHistory';
 import {displayPlanPrice} from './tradePlanAnalysis';
@@ -9,7 +10,7 @@ import {description,displayTime,ledgerRequest,ledgerSymbol,periodNames,sideNames
 import './trade-book.css';
 
 type Area='plans'|'fills'|'positions';
-type Props={market:ReviewMarket;currentSymbol:string;target:RecordTarget|null;onChart:(symbol:string)=>void;onJournal:(kind:'day'|'week',day:string)=>void};
+type Props={market:ReviewMarket;currentSymbol:string;target:RecordTarget|null;onChart:(symbol:string,target?:FillChartTarget)=>void;onJournal:(kind:'day'|'week',day:string)=>void};
 type Selected={kind:'plan';record:Plan}|{kind:'fill';record:Fill};
 const sectionNames={plans:'交易计划',fills:'成交档案',positions:'当前持仓'};
 const emptyBook:BookPage={plans:[],fills:[],positions:[],accounts:[],next_offset:null};
@@ -240,7 +241,7 @@ export default function TradeBook({market,currentSymbol,target,onChart,onJournal
    <header><div><h3>{description(fill)}</h3><small>{displayTime(market,fill.at)} · {sourceName(fill.source)} · {fill.account}</small></div><div className="book-actions"><ChartButton symbol={fill.symbol} onChart={onChart}/><button className="review-primary" onClick={()=>setForm('review')}>{fill.review?'修改复盘':'写逐笔复盘'}</button></div></header>
    <dl className="book-metrics"><div><dt>方向 / 数量</dt><dd>{sideNames[fill.side]||fill.side} {fill.qty} {unit(fill)}</dd></div><div><dt>成交价</dt><dd>{fill.price}</dd></div><div><dt>券商成交编号</dt><dd>{fill.broker_id||'待补充'}</dd></div>
     {fill.kind==='option'&&<div><dt>合约代码</dt><dd>{fill.code}</dd></div>}{fill.broker_status&&fill.broker_status!=='OK'&&<div><dt>券商状态</dt><dd>{fill.broker_status==='CANCELLED'?'券商已撤销':fill.broker_status==='CHANGED'?'券商已更正':fill.broker_status}</dd></div>}</dl>
-   <FillDayChart key={fill.id} fill={fill} market={market}/>
+   <FillDayChart key={fill.id} fill={fill} market={market} onOpen={target=>onChart(target.symbol,target)}/>
    <h3>成交时的交易计划</h3>{fill.plan_snapshot?<PlanSummary plan={fill.plan_snapshot}/>:<p className="review-muted">{fill.plan_id?'复盘补关联 · 成交时没有生效的计划版本':'未关联计划'}</p>}
    {fill.plan_id&&<button onClick={()=>openRecord({kind:'plan',id:fill.plan_id!})}>查看完整计划<ArrowUpRight size={13}/></button>}
    {fill.review&&<><h3>逐笔复盘</h3><dl className="book-metrics"><div><dt>计划执行</dt><dd>{fill.review.execution}</dd></div><div><dt>执行质量</dt><dd>{fill.review.quality}</dd></div></dl><p className="book-note">{fill.review.note}</p>

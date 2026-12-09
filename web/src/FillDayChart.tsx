@@ -1,6 +1,6 @@
 import {useEffect, useRef, useState} from 'react';
 import {CandlestickSeries, ColorType, createChart, type CandlestickData, type UTCTimestamp} from 'lightweight-charts';
-import {marketDateWindow} from './historyTools';
+import {readFillDay,type FillChartTarget} from './fillChartHistory';
 import {marketToday,type ReviewMarket} from './reviewClient';
 import {zone,type Fill} from './tradeBookClient';
 
@@ -10,18 +10,11 @@ function DayCandles({symbol, day, contract, market, period}:{symbol:string; day:
   const [notice, setNotice] = useState('正在读取成交日行情…');
   useEffect(() => {
     const controller = new AbortController();
-    const range = marketDateWindow(day, market==='US')!;
-    const params = new URLSearchParams({
-      symbol, period, mode:market==='US' && !contract && period==='5m' ? 'all' : 'regular', adjustment:'none',
-      start:String(range.from), end:String(Math.min(range.to, Math.floor(Date.now()/1000))),
-    });
     async function load() {
-      const response = await fetch('/api/bars/window?' + params, {signal:controller.signal});
-      const data = await response.json();
-      if (!response.ok) throw Error(typeof data.detail === 'string' ? data.detail : '历史行情查询失败');
+      const rows=await readFillDay(symbol,day,period,market==='US'&&!contract&&period==='5m'?'all':'regular',controller.signal);
       if (controller.signal.aborted) return;
-      if (!data.bars.length) {setNotice('行情源未返回该证券在成交日的 K 线'); return}
-      setBars(data.bars);
+      if (!rows.length) {setNotice('行情源未返回该证券在成交日的 K 线'); return}
+      setBars(rows.map(row=>({...row,time:row.time as UTCTimestamp})));
       setNotice('');
     }
     void load().catch(error => {if (!controller.signal.aborted) setNotice('无法读取成交日行情 · ' + error.message)});
@@ -46,7 +39,7 @@ function DayCandles({symbol, day, contract, market, period}:{symbol:string; day:
     {notice && <p role="status" className="review-muted">{notice}</p>}</>;
 }
 
-export default function FillDayChart({fill,market}:{fill:Fill;market:ReviewMarket}) {
+export default function FillDayChart({fill,market,onOpen}:{fill:Fill;market:ReviewMarket;onOpen:(target:FillChartTarget)=>void}) {
   const [contract, setContract] = useState(false);
   const [period,setPeriod] = useState<'5m'|'1d'>('5m');
   const day = marketToday(market, new Date(fill.at));
@@ -58,7 +51,7 @@ export default function FillDayChart({fill,market}:{fill:Fill;market:ReviewMarke
     </div>}
     {market==='CN'&&<div className="book-links"><label>行情周期 <select value={period} onChange={e=>setPeriod(e.target.value==='1d'?'1d':'5m')}>
       <option value="5m">5 分钟</option><option value="1d">日线</option></select></label></div>}
-    <small>{symbol} · {day} {market==='US'?'美东':'北京'}时间 · {period==='5m'?'5 分钟':'日线'} · 不复权</small>
+    <small><button type="button" className="book-day-symbol" aria-label={`打开 ${symbol} 成交日图表`} onClick={()=>onOpen({symbol,day,period,contract})}>{symbol}</button> · {day} {market==='US'?'美东':'北京'}时间 · {period==='5m'?'5 分钟':'日线'} · 不复权</small>
     <DayCandles key={market+symbol+day+period} symbol={symbol} day={day} contract={contract} period={period} market={market}/>
   </section>;
 }

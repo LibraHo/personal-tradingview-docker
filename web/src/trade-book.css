@@ -64,3 +64,5 @@
 .book-plan-link select{min-width:220px;max-width:100%;flex:1;padding:8px;border:1px solid var(--theme-border-strong,#34465e);border-radius:5px;background:var(--theme-surface,#142338);color:var(--theme-text,#dce7f5)}
 .book-plan-fill{margin:3px 0}
 .book-plan-actions button:last-child{color:var(--theme-danger,#f3a4a9)}
+
+.daily-review button.book-day-symbol{display:inline;padding:0;min-height:0;border:0;background:transparent;color:var(--review-accent);font:inherit;text-decoration:underline;text-underline-offset:3px;cursor:pointer}
