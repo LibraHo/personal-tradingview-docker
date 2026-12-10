@@ -1,3 +1,5 @@
+import MainMarkSettings from './MainMarkSettings';
+import {mainMarks,markDefinitions} from './mainMarks';
 import CapitalReadout from './CapitalReadout';
 import IndicatorReadout,{type PaneReadout} from './IndicatorReadout';
 import {createCapitalPane,mountPaneReadout,type CapitalPaneHost,type CapitalPaneController} from './capitalPane';
@@ -200,6 +202,7 @@ function IndicatorSettings({indicator,onPatch,onDelete}:{indicator:Indicator;onP
     <div className="indicator-row"><label><input type="checkbox" checked={indicator.visible} onChange={e=>onPatch({visible:e.target.checked})}/><strong>{displayName}</strong></label>{indicator.name==='PYTHON'?<span className="indicator-language">Python</span>:<span className="indicator-language">{indicatorPane(indicator)==='main'?'主图':'副图'}</span>}<button type="button" className="indicator-configure" aria-label={`设置 ${displayName}`} aria-expanded={expanded} aria-controls={`indicator-settings-${indicator.id}`} onClick={()=>setExpanded(!expanded)}>{expanded?'收起':'设置'}</button><button className="icon-button" title={`删除 ${displayName}`} onClick={onDelete}><Trash2 size={15}/></button></div>
     {expanded&&<div className="indicator-card-options" id={`indicator-settings-${indicator.id}`}>
     {indicator.name==='PYTHON'&&<><textarea className="python-code" aria-label={`${displayName} Python 代码`} value={pythonCode} spellCheck={false} onChange={e=>patchPython({code:e.target.value})}/><div className="python-inputs"><strong>可调参数</strong>{Object.entries(pythonInputs).map(([name,value])=><label key={`${name}:${value}`}>{name}<input aria-label={`${displayName} ${name}`} type="number" step="any" defaultValue={value} onBlur={e=>{const next=Number(e.target.value);if(!e.target.value||!Number.isFinite(next)){e.target.value=String(value);setValidationError(`${name} 须为数字`);return}patchPython({inputs:{...pythonInputs,[name]:next}})}}/><button title={`删除参数 ${name}`} onClick={()=>{const inputs={...pythonInputs};delete inputs[name];patchPython({inputs})}}>×</button></label>)}<div className="python-add-input"><input aria-label="新增参数名" placeholder="新增参数名" value={newInputName} onChange={e=>setNewInputName(e.target.value)} onKeyDown={e=>e.key==='Enter'&&addInput()}/><button onClick={addInput}>添加参数</button></div><small>代码中用 PARAMS["fast"] 读取参数；修改数值后离开输入框即生效。</small></div>{validationError&&<div className="side-error">{validationError}</div>}</>}
+    <MainMarkSettings indicator={indicator} onChange={onPatch}/>
     {indicator.name!=='PYTHON'&&<IndicatorParameters indicator={indicator} onChange={params=>onPatch({params})}/>}
     <label className="indicator-pane-control">绘制位置<select aria-label={`${displayName} 绘制位置`} value={indicatorPane(indicator)} disabled={indicatorPane({name:indicator.name,pane:'main'})===indicatorPane({name:indicator.name,pane:'separate'})} onChange={e=>onPatch({pane:e.target.value as 'main'|'separate'})}><option value="main">主图叠加</option><option value="separate">独立副图</option></select><span className="indicator-pane-badge">{indicatorPane(indicator)==='main'?'主图指标':'副图指标'}</span></label>
     <IndicatorAppearance indicator={indicator} onChange={onPatch}/>
@@ -506,6 +509,7 @@ function ChartPane({snapshot,cachedQuote,onWatch,onBasis,onFillHistory,dateHost,
  },[isUS,tile.period]);
  useEffect(()=>{const candle=candleRef.current;if(!candle)return;candle.applyOptions(candleSeriesOptions(appearance));if(loadedKey!==key)return;candle.setData([...filtered.map(x=>({time:toTime(x.time),open:x.open,high:x.high,low:x.low,close:x.close,color:candleBodyColor(x.open,x.close,appearance)})),...forecast.times.map(time=>({time:toTime(time)}))]);for(const item of volumeSeries.current){const colors=volumePalette(appearance,item.colors);item.series.setData(filtered.map(x=>({time:toTime(x.time),value:x.volume??undefined,color:volumeColor(x.open,x.close,colors)})))}},[appearance,filtered,key,loadedKey,forecast.times]);
  useEffect(()=>{const chart=chartRef.current,candle=candleRef.current;if(!chart||!candle||loadedKey!==key)return;const data=filtered;const series:ISeriesApi<any>[]=[];const lines:any[]=[];const primitives:ReturnType<typeof trendExtension>[]=[];const signalMarkers:SeriesMarker<Time>[]=[];const macdMarkers:ReturnType<typeof chartSignalMarkers>[]=[];const tdxCleanup:(()=>void)[]=[];const msigPrimitives:ReturnType<typeof msigm8Overlay>[]=[];const sixPrimitives:{series:ISeriesApi<any>;primitive:ReturnType<typeof sixPulsePanel>}[]=[];const sessionPrimitives:{series:ISeriesApi<any>;primitive:ReturnType<typeof sessionBackground>}[]=[];
+  const tinted=new Map<number,string>();
   const levelPrimitives:ReturnType<typeof sixPulseLevelsOverlay>[]=[];
   const readoutHosts:CapitalPaneHost[]=[];
   const paneReadoutPlans:{target:number;readout:PaneReadout}[]=[];
@@ -533,7 +537,7 @@ function ChartPane({snapshot,cachedQuote,onWatch,onBasis,onFillHistory,dateHost,
     const result=pythonResults[ind.id];if(!result)continue;
     const times=new Map(result.time.map((time,i)=>[time,i]));
     values=Object.fromEntries(Object.entries(result.values).map(([name,row])=>[name,filtered.map(bar=>{const i=times.get(bar.time);return i===undefined?null:row[i]??null})]));
-   }else values=ind.name===resonanceName&&resonanceValues?resonanceValues:compute(filtered,ind.name,ind.params);
+   }else values=ind.name===resonanceName&&resonanceValues?resonanceValues:compute(filtered,ind.name==='KDJ_CANDLE'?'KDJ':ind.name,ind.params);
   }catch(e){indicatorIssue+=[indicatorIssue?'；':'',ind.title||ind.name,'：',e instanceof Error?e.message:String(e)].join('');continue}const overlay=indicatorPane(ind)==='main';const target=overlay?0:pane++;const effectiveColors=ind.name==='VOLUME'?volumePalette(appearance,ind.colors):ind.colors;
    const plotted=ind.name==='MACD'?{...values,hist:values.hist.map(v=>v===null?null:v*2)}:values;
    const paneSignals=new Map<number,string[]>();
@@ -543,25 +547,21 @@ function ChartPane({snapshot,cachedQuote,onWatch,onBasis,onFillHistory,dateHost,
     element.className='indicator-pane-readout';
     paneReadoutPlans.push({target,readout:{indicator:ind,values:plotted,signals:paneSignals,element}});
    }
-   if(ind.name==='KDJ_CANDLE'){
-    const overlay=chart.addSeries(CandlestickSeries,{
-     lastValueVisible:false,priceLineVisible:false,wickVisible:appearance.showWicks,
-     autoscaleInfoProvider:()=>null,
-    },target);
-    const palette=Object.entries(values).map(([label,signals])=>({
-     signals,color:selectedColor(ind.colors,label,indicatorDefaultColor(ind.name,label)),
-    }));
-    overlay.setData(filtered.flatMap((bar,i)=>{
-     const hit=palette.find(row=>row.signals[i]===1);
-     if(!hit)return [];
-     const {color}=hit;
-     return [{time:toTime(bar.time),open:bar.open,high:bar.high,low:bar.low,close:bar.close,color,wickColor:color,borderColor:color}];
-    }));
-    series.push(overlay);
-    continue;
+   if(markDefinitions(ind.name).length){
+    const params=JSON.parse(ind.params);
+    const {candles,arrows}=mainMarks(ind,filtered,values,params);
+    for(const [i,{color}] of candles)tinted.set(i,color);
+    if(ind.name==='MSIGM8'){
+     const primitive=msigm8Overlay(filtered,values,ind.colors,new Set(arrows.map(a=>a.key)));
+     candle.attachPrimitive(primitive);msigPrimitives.push(primitive);continue;
+    }
+    for(const {index:i,key,up,color} of arrows){
+     const time=toTime(filtered[i].time);
+     signalMarkers.push({id:`${ind.id}:${key}:${time}`,time,position:up?'belowBar':'aboveBar',shape:up?'arrowUp':'arrowDown',color});
+    }
+    if(ind.name==='KDJ_CANDLE')continue;
    }
    if(drawTdx(chart,filtered,ind,values,target,series,signalMarkers,tdxCleanup))continue;
-   if(ind.name==='MSIGM8'){const primitive=msigm8Overlay(filtered,values,ind.colors);candle.attachPrimitive(primitive);msigPrimitives.push(primitive);continue}
    if(ind.name==='NINE'){
     for(const side of ['上涨计数','下跌计数'] as const){
      const color=selectedColor(ind.colors,side,indicatorDefaultColor('NINE',side));
@@ -576,7 +576,6 @@ function ChartPane({snapshot,cachedQuote,onWatch,onBasis,onFillHistory,dateHost,
    if(ind.name==='SIXPULSE_SIGNAL'){
     const input=JSON.parse(ind.params);
     if(input.showLevels!==false){const primitive=sixPulseLevelsOverlay(filtered,input,candle.options().priceFormat.minMove,ind.colors);candle.attachPrimitive(primitive);levelPrimitives.push(primitive)}
-    for(let i=0;i<filtered.length;i++)for(const side of ['ENTRY','EXIT'] as const)if(values[side][i]===1){const entry=side==='ENTRY';signalMarkers.push({time:toTime(filtered[i].time),position:entry?'belowBar':'aboveBar',shape:entry?'arrowUp':'arrowDown',color:selectedColor(ind.colors,entry?'entry':'exit',entry?'#ef5350':'#26a69a'),id:`${ind.id}:${side}:${filtered[i].time}`})}
     continue;
    }
    if(ind.name==='SIXPULSE'){
@@ -622,6 +621,14 @@ function ChartPane({snapshot,cachedQuote,onWatch,onBasis,onFillHistory,dateHost,
      macdMarkers.push(chartSignalMarkers(chart,s,markers));
     }
     series.push(s)})
+  }
+  if(tinted.size){
+   const overlay=chart.addSeries(CandlestickSeries,{lastValueVisible:false,priceLineVisible:false,wickVisible:appearance.showWicks,autoscaleInfoProvider:()=>null},0);
+   overlay.setData(filtered.flatMap((bar,i)=>{
+    const color=tinted.get(i);
+    return color?[{time:toTime(bar.time),open:bar.open,high:bar.high,low:bar.low,close:bar.close,color,wickColor:color,borderColor:color}]:[];
+   }));
+   series.push(overlay);
   }
   // Refreshing indicator series briefly empties their panes. Keep the pane and its
   // user-adjusted height until the indicator layout itself removes it below.

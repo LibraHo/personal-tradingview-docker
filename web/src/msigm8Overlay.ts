@@ -13,9 +13,10 @@ export function msigm8Drawings(bars:Bar[],values:Record<string,(number|null)[]>,
 }
 
 /** Price-coordinate arrows and finite pivot-to-signal lines; diagnostics stay hidden. */
-export function msigm8Overlay(bars:Bar[],values:Record<string,(number|null)[]>,colors?:Record<string,string>):ISeriesPrimitive<Time>{
+export function msigm8Overlay(bars:Bar[],values:Record<string,(number|null)[]>,colors?:Record<string,string>,arrowKeys?:Set<string>):ISeriesPrimitive<Time>{
  let attached:SeriesAttachedParameter<Time>|null=null;
- const {segments,markers}=msigm8Drawings(bars,values,colors);
+ const {segments,markers:allMarkers}=msigm8Drawings(bars,values,colors);
+ const markers=arrowKeys?allMarkers.filter(m=>arrowKeys.has(m.text==='↑'?'buyArrow':'sellArrow')):allMarkers;
  const view={zOrder:()=>'top' as const,renderer:()=>({draw:(target:any)=>{
   if(!attached)return;const {chart,series}=attached,scale=chart.timeScale();
   target.useMediaCoordinateSpace(({context:ctx,mediaSize}:{context:CanvasRenderingContext2D;mediaSize:{width:number;height:number}})=>{
