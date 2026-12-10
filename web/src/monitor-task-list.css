@@ -31,7 +31,7 @@
 .mt-table {table-layout:fixed;width:100%;border-collapse:collapse;font-size:13px}
 .mt-table th:first-child {width:34%}
 .mt-table th:nth-child(2) {width:20%}
-.mt-table th:last-child {width:13.5em}
+.mt-table th:last-child {width:12rem}
 .mt-table th,.mt-table td {text-align:left;vertical-align:middle;padding:12px 8px;border-bottom:1px solid var(--review-line)}
 .mt-table th {color:var(--review-muted);font-size:12px;background:var(--theme-surface-raised)}
 .daily-review .mt-table th button,.daily-review .mt-name button,.daily-review .mt-result button {
@@ -48,9 +48,8 @@
 .mt-state.paused,.mt-result.neutral {color:var(--review-muted)}
 .mt-result.warning {color:var(--theme-warning,#e2ad66)}
 .mt-result.error,.daily-review button.mt-remove {color:var(--theme-danger,#ec9c9c)}
-.mt-action-buttons {display:grid;grid-template-columns:max-content repeat(2,minmax(max-content,1fr));gap:4px;align-items:stretch;width:max-content}
+.mt-action-buttons {display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:4px;width:100%;max-width:12rem}
 .daily-review .mt-action-buttons button {font-size:12px;padding:4px 6px;gap:3px;min-height:30px;margin:0;line-height:1.25}
-.mt-action-buttons .mt-remove {grid-column:3}
 .mt-empty {padding:35px 12px;color:var(--review-muted);border-top:1px solid var(--review-line)}
 .mt-empty h3 {margin:8px 0 5px;color:var(--theme-text)}
 .mt-empty p {font-size:13px}
