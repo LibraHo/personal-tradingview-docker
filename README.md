@@ -1,4 +1,4 @@
-# NAS Market
+# NAS Market V1 · v1.0.0
 
 > [!IMPORTANT]
 > **NAS Market 的后续开发、更新和使用说明已全部迁至 [NAS Market V2](https://github.com/LibraHo/personal-tradingview-2#readme)。**
@@ -6,6 +6,10 @@
 > **为什么迁移到 V2？** 随着多图看盘、多周期指标和全市场扫描的加入，V1 在 NAS 上读取历史 K 线、反复计算指标时的等待越来越明显。V2 用 Rust 重写了这些核心环节，并在浏览器中使用自研的 Rust/WASM K 线引擎，同时保留原来的操作习惯、SQLite 数据格式和 API 路径。[查看主要变化与性能实测](https://github.com/LibraHo/personal-tradingview-2#为什么迁移到-v2)。
 >
 > 新部署请从 [V2 部署指南](https://github.com/LibraHo/personal-tradingview-2#部署) 开始。已有 V1 实例请先阅读 [从 V1 迁移](https://github.com/LibraHo/personal-tradingview-2#从-v1-迁移)。本仓库保留 V1 源码和历史文档，供现有用户对照与回退。更新仓库不会自动切换已部署的服务。
+
+## 版本说明
+
+`v1.0.0` 是 V1 的维护基线。查看历史代码时请使用同名 Git 标签。后续功能开发在 V2 进行。已部署的 V1 实例不会因仓库更新而自动升级。
 
 ## 项目缘起
 
