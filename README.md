@@ -1,5 +1,10 @@
 # NAS Market
 
+> [!IMPORTANT]
+> **NAS Market 的后续开发、更新和使用说明已全部迁至 [NAS Market V2](https://github.com/LibraHo/personal-tradingview-2#readme)。**
+>
+> 新部署请从 [V2 部署指南](https://github.com/LibraHo/personal-tradingview-2#部署) 开始。已有 V1 实例请先阅读 [从 V1 迁移](https://github.com/LibraHo/personal-tradingview-2#从-v1-迁移)。本仓库保留 V1 源码和历史文档，供现有用户对照与回退。更新仓库不会自动切换已部署的服务。
+
 ## 项目缘起
 
 上班时，我只能用手机看行情。手机屏幕小，看图不方便，行情 App 里也看不到我自己写的指标。所以我决定在 NAS 上搭一个网页看盘工具，打开浏览器就能看行情，也能用上自己习惯的指标。
